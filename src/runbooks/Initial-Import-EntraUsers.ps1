@@ -22,10 +22,10 @@
       - A page Graph or the endpoint refuses fails the job at once, after the retries of
         the Graph SDK and of Invoke-RmaRestMethod. A user the endpoint reports as failed is
         logged, the import continues, and the job fails at the end.
-      - No cleanup yet, so a user deleted from Entra ID stays in ServiceNow. D12 has the
-        import remove the users it did not write, through /entraiduser/cleanup and only
-        when no user failed, but that endpoint does not exist (#192, probed on #106). #193
-        adds the call once it does. 1.0 called /user/cleanup, which was Active Directory's.
+      - /entraiduser/cleanup marks as Obsolete the users this import did not write (#193).
+        It is sent started_at, when the import began, and is called only when every user
+        was written and at least one was read. After a partial import it would mark good
+        records. 1.0 called /user/cleanup, which was Active Directory's.
       - The import holds the job for as long as it runs. Invoke-RmaQueueLoop's heartbeat
         keeps the claim, so the watchdog does not requeue it.
 
@@ -96,6 +96,9 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         ([datetime] $date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
     }
 
+    # Cleanup marks the users ServiceNow has not received since this time. Five minutes early,
+    # so a worker clock ahead of ServiceNow's cannot mark users this import did write.
+    $startedAt = & $glide ([datetime]::UtcNow.AddMinutes(-5))
     Invoke-RmaRestMethod -Method PATCH -Headers $context.Headers -Uri "$domainUri/syncstate/updating" | Out-Null
 
     $read = 0; $inserted = 0; $updated = 0; $failed = 0; $batches = 0
@@ -208,14 +211,17 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         queueSysId = $job.sys_id
     }
     if ($failed -gt 0) {
-        Write-RmaLog -Level Error -Message 'Entra ID user import incomplete' -Data $fields
-        throw "$failed of $read Entra ID user(s) were not written to ServiceNow."
+        Write-RmaLog -Level Error -Message 'Entra ID user import incomplete; cleanup skipped' -Data $fields
+        throw "$failed of $read Entra ID user(s) were not written to ServiceNow. Cleanup was skipped, so no record was marked."
     }
     if ($read -eq 0) {
-        throw 'No Entra ID users were read, so nothing was imported. Check the app registration''s User.Read.All permission.'
+        throw 'No Entra ID users were read, so nothing was imported and cleanup was skipped. Check the app registration''s User.Read.All permission.'
     }
 
-    # No cleanup yet: /entraiduser/cleanup does not exist (#192). See the help.
+    $cleanup = Invoke-RmaRestMethod -Method PATCH -Headers $context.Headers -Uri "$domainUri/entraiduser/cleanup" `
+        -Body ([Text.Encoding]::UTF8.GetBytes((@{ started_at = $startedAt } | ConvertTo-Json -Compress)))
+    $cleaned = if ($null -ne $cleanup) { $cleanup.PSObject.Properties['result']?.Value }
+    $fields['markedObsolete'] = if ($null -ne $cleaned) { $cleaned.PSObject.Properties['marked']?.Value }
     Write-RmaLog -Level Information -Message 'Entra ID users imported' -Data $fields
 }
 

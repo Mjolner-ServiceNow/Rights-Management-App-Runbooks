@@ -105,17 +105,21 @@ Describe 'Initial-Import-EntraUsers' -Tag 'Unit' {
         $script:Command | Should -Be 'Initial-Import-EntraUsers'
     }
 
-    It 'sets the domain updating, writes each page as a batch, then sets it ready, without cleanup' {
+    It 'sets the domain updating, writes each page as a batch, sets it ready, then cleans up' {
         & $script:Body $script:Job ([pscustomobject]@{ action = 'Initial-Import-EntraUsers' })
 
-        # /entraiduser/cleanup does not exist yet (#192); #193 adds the call.
-        $script:Calls.Method | Should -Be @('PATCH', 'PUT', 'PUT', 'PATCH')
+        $script:Calls.Method | Should -Be @('PATCH', 'PUT', 'PUT', 'PATCH', 'PATCH')
         $script:Calls.Uri | Should -Be @(
             "$($script:DomainUri)/syncstate/updating"
             "$($script:DomainUri)/entraiduser/insertMultiple"
             "$($script:DomainUri)/entraiduser/insertMultiple"
             "$($script:DomainUri)/syncstate/ready"
+            "$($script:DomainUri)/entraiduser/cleanup"
         )
+        # UTC in ServiceNow's format, and a little before the import began.
+        $since = [datetime]::ParseExact($script:Calls[4].Body.started_at, 'yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)
+        ([datetime]::UtcNow - $since).TotalMinutes | Should -BeGreaterThan 4
+        ([datetime]::UtcNow - $since).TotalMinutes | Should -BeLessThan 10
         $script:Calls[1].Body.mailnickname | Should -Be @('adam', 'bertha')
         $script:Calls[2].Body.mailnickname | Should -Be @('carl')
 
@@ -191,10 +195,12 @@ Describe 'Initial-Import-EntraUsers' -Tag 'Unit' {
         @($script:Calls | Where-Object Method -EQ 'PUT').Count | Should -Be 1
     }
 
-    It 'fails when ServiceNow reports a user as failed, and names the user' {
+    It 'fails without cleanup when ServiceNow reports a user as failed, and names the user' {
         $script:Status['bertha'] = 'failed'
 
-        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 Entra ID user(s) were not written to ServiceNow.'
+        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 Entra ID user(s) were not written to ServiceNow. Cleanup was skipped*'
+
+        $script:Calls.Uri | Should -Not -Contain "$($script:DomainUri)/entraiduser/cleanup"
 
         @($script:Calls | Where-Object Method -EQ 'PUT').Count | Should -Be 2 -Because 'the import goes on past a failed user'
         $warning = $script:Logged | Where-Object Message -EQ 'ServiceNow did not write an Entra ID user'
@@ -257,6 +263,7 @@ Describe 'Initial-Import-EntraUsers' -Tag 'Unit' {
         $script:Users = @()
 
         { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw 'No Entra ID users were read*'
+        $script:Calls.Uri | Should -Not -Contain "$($script:DomainUri)/entraiduser/cleanup"
         $script:Calls.Method | Should -Not -Contain 'PUT'
     }
 

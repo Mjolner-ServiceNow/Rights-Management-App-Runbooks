@@ -152,6 +152,11 @@ Describe 'Initial-Import-ADUsers' -Tag 'Unit' {
         $ready.forest_name | Should -Be 'contoso.com'
         $ready.pam_enabled | Should -BeFalse
 
+        # UTC in ServiceNow's format, and a little before the import began.
+        $since = [datetime]::ParseExact($script:Calls[4].Body.started_at, 'yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)
+        ([datetime]::UtcNow - $since).TotalMinutes | Should -BeGreaterThan 4
+        ([datetime]::UtcNow - $since).TotalMinutes | Should -BeLessThan 10
+
         $script:Logged[-1].Message | Should -Be 'AD users imported'
         $script:Logged[-1].Data.users | Should -Be 3
         $script:Logged[-1].Data.inserted | Should -Be 3

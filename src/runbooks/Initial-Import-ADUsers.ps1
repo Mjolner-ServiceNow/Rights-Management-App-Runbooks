@@ -21,9 +21,9 @@
       - A batch the endpoint refuses fails the job at once, after Invoke-RmaRestMethod's
         retries. A user the endpoint reports as failed is logged, the import continues,
         and the job fails at the end.
-      - /aduser/cleanup, which removes the users not imported since the previous run, is
-        called only when every user was written and at least one was read. After a
-        partial import it would delete good records.
+      - /aduser/cleanup marks as Obsolete the users this import did not write. It is sent
+        started_at, when the import began, and is called only when every user was written
+        and at least one was read. After a partial import it would mark good records.
       - The import holds the job for as long as it runs. Invoke-RmaQueueLoop's heartbeat
         keeps the claim, so the watchdog does not requeue it.
 
@@ -117,6 +117,9 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         & $glide ([datetime]::FromFileTimeUtc($fileTime))
     }
 
+    # Cleanup marks the users ServiceNow has not received since this time. Five minutes early,
+    # so a worker clock ahead of ServiceNow's cannot mark users this import did write.
+    $startedAt = & $glide ([datetime]::UtcNow.AddMinutes(-5))
     Invoke-RmaRestMethod -Method PATCH -Headers $context.Headers -Uri "$domainUri/syncstate/updating" | Out-Null
 
     $read = 0; $inserted = 0; $updated = 0; $failed = 0; $batches = 0
@@ -263,7 +266,10 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         throw 'No AD users were read, so nothing was imported and cleanup was skipped. Check the service account''s read access.'
     }
 
-    Invoke-RmaRestMethod -Method PATCH -Headers $context.Headers -Uri "$domainUri/aduser/cleanup" | Out-Null
+    $cleanup = Invoke-RmaRestMethod -Method PATCH -Headers $context.Headers -Uri "$domainUri/aduser/cleanup" `
+        -Body ([Text.Encoding]::UTF8.GetBytes((@{ started_at = $startedAt } | ConvertTo-Json -Compress)))
+    $cleaned = if ($null -ne $cleanup) { $cleanup.PSObject.Properties['result']?.Value }
+    $fields['markedObsolete'] = if ($null -ne $cleaned) { $cleaned.PSObject.Properties['marked']?.Value }
     Write-RmaLog -Level Information -Message 'AD users imported' -Data $fields
 }
 

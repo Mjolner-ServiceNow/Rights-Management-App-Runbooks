@@ -212,6 +212,15 @@ Keep `StaleAfterMinutes` at three heartbeats or more.
   wrong. *Superseded by D14: the resources are being renamed so the name says which
   directory it is.*
 
+*Update 2026-12-17: the full user imports run weekly, and cleanup is told when.*
+  Initial-Import-ADUsers and Initial-Import-EntraUsers were only run at installation, so a
+  user changed or deleted in the directory was never noticed. The ServiceNow application now
+  starts them weekly. `insertMultiple` stamps `last_imported` on every user it receives,
+  changed or not, and the import sends `started_at` (UTC, five minutes early to allow for
+  clock difference) to `/aduser/cleanup` or `/entraiduser/cleanup`, which marks as Obsolete
+  the domain's users with an older stamp or none. It deletes nothing. Without `started_at`
+  cleanup does nothing.
+
 ### D13. Test-RmaHealth chooses its checks in its body
 
 *2026-09-24, module 2.0.1.*

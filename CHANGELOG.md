@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The full user imports now clean up after themselves.** `Initial-Import-ADUsers` and
+  `Initial-Import-EntraUsers` send `started_at`, when the import began, to
+  `PATCH /domain/{DomainId}/aduser/cleanup` and `/entraiduser/cleanup`, which mark as
+  Obsolete the users that import did not write. They are meant to run weekly, so users
+  changed or deleted in the directory are found. No module change
+  ([#185](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/185),
+  [#193](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/193)).
 - **`Import-EntraMFA`**, migrated from 1.0. It writes each Entra ID user's SMS phone
   number, the number of their mobile authentication method, to `mfasms` through
   `PUT /domain/{DomainId}/entraiduser/insertMultiple`, sending only `objectguid` and

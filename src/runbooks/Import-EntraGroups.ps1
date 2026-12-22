@@ -25,7 +25,10 @@
         /adgroup, the 1.0 name (docs/DECISIONS.md D14).
       - For every group the endpoint answers with a sync_policy above 0, as 1.0 did, its
         direct members are read from Graph and written to
-        /entraidgroupmember/insertMultiple, which upserts on groupguid and objectid.
+        /entraidgroupmember/insertMultiple, which upserts on groupguid and objectid. The
+        member table links users only, so the endpoint answers 'skipped' for a nested group
+        or a device; those are counted, not failed. 1.0's endpoint answered them with an
+        error.
       - A page Graph or the endpoint refuses fails the job at once, after the retries of
         the Graph SDK and of Invoke-RmaRestMethod. A group or member the endpoint reports
         as failed is logged, the import continues, and the job fails at the end.
@@ -110,7 +113,7 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
 
     # Writes one batch and counts what the endpoint wrote. Returns the endpoint's results,
     # so the caller can read sync_policy. $label names the records in the log.
-    $counts = @{ inserted = 0; updated = 0; failed = 0; batches = 0 }
+    $counts = @{ inserted = 0; updated = 0; skipped = 0; failed = 0; batches = 0 }
     $write = {
         param([string] $resource, [object[]] $batch, [string] $label, [scriptblock] $describe)
         $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $batch -Depth 3 -Compress))
@@ -127,7 +130,10 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         $counts.updated += [int] $result.PSObject.Properties['updated']?.Value
 
         $entries = @($result.PSObject.Properties['results']?.Value | Where-Object { $null -ne $_ })
-        $notWritten = @($entries | Where-Object { $_.PSObject.Properties['status']?.Value -notin 'inserted', 'updated' })
+        # 'skipped' is a member ServiceNow has no record type for, such as a nested group or
+        # a device: the member table links users only. Counted, not failed.
+        $counts.skipped += @($entries | Where-Object { $_.PSObject.Properties['status']?.Value -eq 'skipped' }).Count
+        $notWritten = @($entries | Where-Object { $_.PSObject.Properties['status']?.Value -notin 'inserted', 'updated', 'skipped' })
         $batchFailed = $batch.Count - ($entries.Count - $notWritten.Count)
         if ($batchFailed -gt 0) {
             $counts.failed += $batchFailed
@@ -223,7 +229,7 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
 
     $fields = @{
         groups = $groups; syncedGroups = $synced; members = $members
-        inserted = $counts.inserted; updated = $counts.updated; failed = $counts.failed; batches = $counts.batches
+        inserted = $counts.inserted; updated = $counts.updated; skipped = $counts.skipped; failed = $counts.failed; batches = $counts.batches
         createdSince = $since; queueSysId = $job.sys_id
     }
     if ($counts.failed -gt 0) {

@@ -166,6 +166,16 @@ Describe 'Import-EntraGroups' -Tag 'Unit' {
         $script:Calls[-1].Uri | Should -Be "$($script:DomainUri)/syncstate/ready"
     }
 
+    It 'counts a member ServiceNow skips, such as a nested group, without failing' {
+        $script:Status['u2'] = 'skipped'
+
+        & $script:Body $script:Job ([pscustomobject]@{})
+
+        $script:Logged[-1].Message | Should -Be 'New Entra ID groups imported'
+        $script:Logged[-1].Data.skipped | Should -Be 1
+        $script:Logged[-1].Data.failed | Should -Be 0
+    }
+
     It 'fails when the endpoint does not answer as insertMultiple does' {
         Mock Invoke-RmaRestMethod { if ($Method -eq 'PUT') { [pscustomobject]@{ result = [pscustomobject]@{ status = 'ok' } } } }
 

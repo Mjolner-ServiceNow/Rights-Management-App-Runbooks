@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-ADUsers`**, migrated from 1.0. 1.0 filtered on `whenCreated` without
+  requesting it, so it never imported a user, and called the AD user cleanup afterwards,
+  which would have removed every older user. It reads the users whose `whenChanged`
+  is within the last `ChangedWithinHours` (24) hours from the domain controller, so new
+  and changed users both come, and writes them in batches of `ImportBatchSize` (200) to
+  `PUT /domain/{DomainId}/aduser/insertMultiple` with the fields `Initial-Import-ADUsers`
+  sends. It calls no cleanup, which belongs to the weekly full import. No module change.
 - **The full user imports now clean up after themselves.** `Initial-Import-ADUsers` and
   `Initial-Import-EntraUsers` send `started_at`, when the import began, to
   `PATCH /domain/{DomainId}/aduser/cleanup` and `/entraiduser/cleanup`, which mark as

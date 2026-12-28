@@ -44,7 +44,26 @@ BeforeAll {
     function global:Invoke-MgGraphRequest {
         [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '', Justification = 'Stand-in for a cmdlet this runner does not have installed. The parameters exist so the mock can bind them.')]
         [CmdletBinding()]
-        param($Method, $Uri, $OutputType)
+        param($Method, $Uri, $OutputType, $Body, $ContentType)
+    }
+
+    # Graph's answer to a POST /$batch of phone method reads (#198): each user's numbers from
+    # $script:Phones, or the status $script:BatchStatus gives that user, with Graph's error.
+    function script:Get-BatchAnswer {
+        param([string] $Body)
+        $requests = @(($Body | ConvertFrom-Json).requests)
+        $responses = foreach ($request in $requests) {
+            $userId = $request.url -replace '^/users/([^/]+)/.*$', '$1'
+            $status = $script:BatchStatus[$userId] ?? 200
+            if ($status -eq 200) {
+                $methods = if ($script:Phones.ContainsKey($userId)) { @($script:Phones[$userId]) } else { @() }
+                @{ id = $request.id; status = 200; body = @{ value = @($methods | ForEach-Object { @{ phoneType = $_.PhoneType; phoneNumber = $_.PhoneNumber } }) } }
+            } else {
+                $code = switch ($status) { 404 { 'resourceNotFound' } 429 { 'TooManyRequests' } default { 'accessDenied' } }
+                @{ id = $request.id; status = $status; body = @{ error = @{ code = $code; message = 'Request Authorization failed' } } }
+            }
+        }
+        @{ responses = @($responses) }
     }
 
     function script:New-TestUser {
@@ -80,7 +99,11 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
             }
             $script:NextLink = [pscustomobject]@{ value = @(New-TestUser 3) }
         }
-        Mock Invoke-MgGraphRequest { $script:Pages[$Uri] }
+        $script:BatchStatus = @{}
+        Mock Invoke-MgGraphRequest {
+            if ($Method -eq 'POST' -and $Uri -eq 'v1.0/$batch') { return (Get-BatchAnswer -Body $Body) }
+            $script:Pages[$Uri]
+        }
         $script:Phones = @{
             '00000001-0000-0000-0000-000000000000' = @(
                 [pscustomobject]@{ PhoneType = 'office'; PhoneNumber = '+45 70000000' }
@@ -127,12 +150,13 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
         It 'writes each page of users, the mobile number or an empty string, to /entraiduser/insertMultiple' {
             & $script:Body $script:Job ([pscustomobject]@{ action = 'Import-EntraMFA' })
 
-            Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly
+            Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly -ParameterFilter { $Method -eq 'GET' }
             Should -Invoke Invoke-MgGraphRequest -Times 1 -Exactly -ParameterFilter {
                 $Method -eq 'GET' -and $Uri -eq "v1.0/users?`$select=id,userPrincipalName&`$top=2" -and $OutputType -eq 'PSObject' -and
                 $PesterBoundParameters['ErrorAction'] -eq 'Stop'
             }
-            Should -Invoke Get-MgUserAuthenticationPhoneMethod -Times 3 -Exactly -ParameterFilter { $PesterBoundParameters['ErrorAction'] -eq 'Stop' }
+            Should -Invoke Invoke-MgGraphRequest -Times 2 -Exactly -ParameterFilter { $Method -eq 'POST' -and $Uri -eq 'v1.0/$batch' -and $PesterBoundParameters['ErrorAction'] -eq 'Stop' }
+            Should -Invoke Get-MgUserAuthenticationPhoneMethod -Times 0 -Exactly
 
             $script:Calls.Method | Should -Be @('PUT', 'PUT')
             $script:Calls.Uri | Should -Be @($script:Endpoint, $script:Endpoint)
@@ -197,10 +221,7 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
         }
 
         It 'skips a user the authentication methods do not know, with a warning, and goes on' {
-            Mock Get-MgUserAuthenticationPhoneMethod {
-                if ($UserId -like '00000002-*') { throw (New-GraphError -Code 'resourceNotFound' -Message 'Resource does not exist.') }
-                if ($script:Phones.ContainsKey($UserId)) { $script:Phones[$UserId] }
-            }
+            $script:BatchStatus['00000002-0000-0000-0000-000000000000'] = 404
 
             & $script:Body $script:Job ([pscustomobject]@{})
 
@@ -213,14 +234,51 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
         }
 
         It 'writes no request for a page whose every user is skipped' {
-            Mock Get-MgUserAuthenticationPhoneMethod {
-                if ($UserId -like '00000003-*') { throw (New-GraphError -Code 'resourceNotFound' -Message 'Resource does not exist.') }
-                if ($script:Phones.ContainsKey($UserId)) { $script:Phones[$UserId] }
-            }
+            $script:BatchStatus['00000003-0000-0000-0000-000000000000'] = 404
 
             & $script:Body $script:Job ([pscustomobject]@{})
 
             @($script:Calls).Count | Should -Be 1
+        }
+
+        It 'reads the phone methods 20 users at a time through Graph batching (#198)' {
+            $script:ImportBatchSize = 45
+            $users = @(1..45 | ForEach-Object { New-TestUser $_ })
+            $script:Pages = @{ "v1.0/users?`$select=id,userPrincipalName&`$top=45" = [pscustomobject]@{ value = $users } }
+
+            & $script:Body $script:Job ([pscustomobject]@{})
+
+            Should -Invoke Invoke-MgGraphRequest -Times 3 -Exactly -ParameterFilter { $Method -eq 'POST' -and $Uri -eq 'v1.0/$batch' }
+            @($script:Calls[0].Body).Count | Should -Be 45
+            ($script:Calls[0].Body | Where-Object objectguid -EQ '00000001-0000-0000-0000-000000000000').mfasms | Should -Be '+45 20000001'
+        }
+
+        It 'reads a user Graph throttled in the batch again on its own, and goes on' {
+            $script:BatchStatus['00000002-0000-0000-0000-000000000000'] = 429
+
+            & $script:Body $script:Job ([pscustomobject]@{})
+
+            Should -Invoke Get-MgUserAuthenticationPhoneMethod -Times 1 -Exactly
+            Should -Invoke Get-MgUserAuthenticationPhoneMethod -Times 1 -Exactly -ParameterFilter { $UserId -eq '00000002-0000-0000-0000-000000000000' }
+            $script:Calls.Body.objectguid | Should -Contain '00000002-0000-0000-0000-000000000000'
+        }
+
+        It 'asks the loop to run it again when the single read of a throttled user is throttled too' {
+            $script:BatchStatus['00000002-0000-0000-0000-000000000000'] = 429
+            Mock Get-MgUserAuthenticationPhoneMethod { throw (New-GraphError -Code 'TooManyRequests' -Message 'Too many requests.') }
+
+            { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '*throttling*' -ErrorId 'RmaJobRetry,*'
+            $script:Calls | Should -BeNullOrEmpty
+        }
+
+        It 'fails, writing nothing of the page, when the batch answer leaves a user out' {
+            Mock Invoke-MgGraphRequest {
+                if ($Method -eq 'POST' -and $Uri -eq 'v1.0/$batch') { $answer = Get-BatchAnswer -Body $Body; $answer.responses = @($answer.responses | Select-Object -First 1); return $answer }
+                $script:Pages[$Uri]
+            }
+
+            { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw "*batch answer left out Entra user*"
+            $script:Calls | Should -BeNullOrEmpty
         }
 
         It 'asks the loop to run it again when Graph still throttles the <Call>' -ForEach @(
@@ -228,7 +286,10 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
             @{ Call = 'user pages' }
         ) {
             if ($Call -eq 'phone methods') {
-                Mock Get-MgUserAuthenticationPhoneMethod { throw (New-GraphError -Code 'TooManyRequests' -Message 'Too many requests.') }
+                Mock Invoke-MgGraphRequest {
+                    if ($Method -eq 'POST') { throw (New-HttpError -Status 'TooManyRequests') }
+                    $script:Pages[$Uri]
+                }
             } else {
                 Mock Invoke-MgGraphRequest { throw (New-HttpError -Status 'TooManyRequests') }
             }
@@ -242,8 +303,8 @@ Describe 'Import-EntraMFA' -Tag 'Unit' {
             @{ Call = 'user pages' }
         ) {
             if ($Call -eq 'phone methods') {
-                Mock Get-MgUserAuthenticationPhoneMethod { throw (New-GraphError -Code 'accessDenied' -Message 'Request Authorization failed') }
-                $expected = '*accessDenied*Request Authorization failed*'
+                $script:BatchStatus['00000001-0000-0000-0000-000000000000'] = 403
+                $expected = '*HTTP 403, accessDenied*Request Authorization failed*'
             } else {
                 Mock Invoke-MgGraphRequest { throw (New-HttpError -Status 'Forbidden') }
                 $expected = '*Forbidden*'

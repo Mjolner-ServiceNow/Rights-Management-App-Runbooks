@@ -92,13 +92,12 @@ Every place that needed help is a gap; record it.
 The ServiceNow team answered four issues on 2026-10-22, after the last change was merged
 here. Start with these:
 
-- **The claim can be made atomic.**
+- **The claim is atomic from module 2.7.0.**
   [#27](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/27)
-  now has a compare-and-set endpoint, `POST …/queue/{jobid}/{claim|heartbeat|requeue}`.
-  Calling it from `Request-RmaJobClaim`, `Update-RmaJobHeartbeat` and the watchdog's
-  requeue is
-  [#201](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/201).
-  Until that is merged and released, F1 still holds: two executions can run the same job.
+  built a compare-and-set endpoint, `POST …/queue/{jobid}/{claim|heartbeat|requeue}`, and
+  [#201](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/201)
+  made `Request-RmaJobClaim`, `Update-RmaJobHeartbeat` and the watchdog call it (D23).
+  Until 2.7.0 is released and installed on the Hybrid Workers, F1 still holds there.
 - **`Create-EntraUser` can write back to the right table.** Both `/insertMultiple`
   endpoints exist, but the runbook still writes the new user to `/domain/{DomainId}/user`
   ([#40](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/40)).
@@ -139,7 +138,6 @@ Tracked as GitHub issues, most urgent first. The
 [project board](https://github.com/orgs/Mjolner-ServiceNow/projects/1) shows the same issues
 by status (Backlog, Ready, In progress, Done) and priority (P1 blocks production use). Add every new issue to it, and move a card when its state changes:
 
-- [#201](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/201) P1. Claim, heartbeat and requeue do not yet call ServiceNow's compare-and-set endpoint, so the claim is not atomic.
 - [#40](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/40) P1. `Create-EntraUser` writes the new user back to the Active Directory user endpoint.
 - [#36](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/36) P1. Migrate the remaining 1.0 runbooks.
 - [#141](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/141) P2. `Revoke-SignInTokens` cannot disable a user synced from on-premises AD.

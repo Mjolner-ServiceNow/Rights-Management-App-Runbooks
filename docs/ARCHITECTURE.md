@@ -213,9 +213,9 @@ all the checks pass, and the job output is the only record.
        ▼                               walked from a random offset
    ┌────────────────────────────────────────────┐
    │ Request-RmaJobClaim                        │
-   │   PATCH ...?sysparm_query=status%3D1       │  meant to touch only a still-Pending row;
-   │   { status: 2, worker_id, claimed_at }     │  ServiceNow ignores the filter (see below)
-   │   won = (response.worker_id == mine)       │
+   │   POST .../queue/{sys_id}/claim            │  compare-and-set in ServiceNow: changes
+   │   { worker_id }                            │  the row only if it is still Pending
+   │   won = (response.won and worker_id mine)  │
    └────────────┬───────────────────┬───────────┘
           won   │                   │  lost
                 ▼                   └──▶ skip, try the next row
@@ -228,7 +228,8 @@ all the checks pass, and the job output is the only record.
 
    Worker dies, or the terminal write fails ──▶ stuck at (2), claimed_at stops moving
                                     │  Invoke-RmaQueueWatchdog (ServiceNow, on a cadence):
-                                    │  claimed_at older than StaleAfterMinutes
+                                    │  claimed_at older than StaleAfterMinutes,
+                                    │  POST .../queue/{sys_id}/requeue (compare-and-set)
                                     ▼
                                  Pending (1)
 ```
@@ -240,18 +241,18 @@ risking duplicate execution.
 Safe is not the same as useful. The claim makes a second worker *correct*; the batched poll
 described under **Scaling** is what makes it *faster*.
 
-> **The claim is not atomic today.** It depends on the filtered `PATCH` being a single
-> server-side compare-and-set, and it is not one: on 2026-09-30, on a ServiceNow test
-> instance, the Table API was found to ignore `sysparm_query` on a single-record `PATCH`.
-> The `PATCH` succeeds on any row — it won a Completed row and a row held by another worker
-> — and the read-back proves only that this worker wrote last. Two executions that read the
-> same Pending row can therefore both run it.
+> **The claim is a server-side compare-and-set** (#201, D23). The Scripted REST resource
+> `POST /api/x_autps_active_dir/queue/{sys_id}/{claim|heartbeat|requeue}` in the ServiceNow
+> application changes the row only if it is in the expected state and answers `won`, so two
+> executions that read the same Pending row cannot both run it, a renewal never touches a
+> row this worker no longer holds, and the watchdog never requeues a job that renewed its
+> claim or finished after the scan.
 >
-> The shape of the claim is still right; the server side has to honour it. The fix is a
-> Scripted REST endpoint in the ServiceNow application that does the compare-and-set server
-> side, called from inside `Request-RmaJobClaim`. Its signature does not change, and no
-> runbook changes. Until then, keep command bodies idempotent, as `Create-EntraUser` is. The
-> endpoint is an open point in [HANDOVER.md](../HANDOVER.md).
+> Up to module 2.6.0 the claim was a Table API `PATCH` filtered on `status=1`. On
+> 2026-09-30, on a ServiceNow test instance, the Table API was found to ignore
+> `sysparm_query` on a single-record `PATCH`, so it won any row (F1). Keep command bodies
+> idempotent anyway, as `Create-EntraUser` is: a job can still run twice if its worker dies
+> after the directory change and before the terminal write.
 
 ### The heartbeat
 
@@ -397,7 +398,7 @@ queue intact and the next run continues.
 
 | Failure | Covered by |
 |---|---|
-| Two runs claim the same job | **Not covered yet.** The conditional claim is unit-tested, but ServiceNow ignores its filter; needs a server-side compare-and-set |
+| Two runs claim the same job | Server-side compare-and-set in the ServiceNow application (#201); unit-tested here, proven end to end by the duplicate-execution test in the production checklist |
 | Worker dies mid-job | `try/finally` pre-set to Failed, then the watchdog |
 | Long job outlives the watchdog threshold | Heartbeat thread renews `claimed_at` every `HeartbeatMinutes` |
 | Terminal state write fails | Logged as Error, loop continues, watchdog requeues |

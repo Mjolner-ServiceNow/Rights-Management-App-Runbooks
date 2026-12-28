@@ -92,13 +92,12 @@ A runbook is a fixed setup plus a body — copy
 [src/runbooks/Unlock-ADUser.ps1](src/runbooks/Unlock-ADUser.ps1) for Active Directory. `Invoke-RmaQueueLoop`
 wraps the body and owns the parts that went wrong in the library this replaces:
 
-- `Request-RmaJobClaim` claims with a PATCH filtered on `status=1`, then a read-back
-  comparing `worker_id` to its own. **It is not atomic yet.** The Table API ignores
-  `sysparm_query` on a single-record PATCH (found on a test instance, 2026-09-30), so the
-  PATCH wins any row and the read-back only proves this worker wrote last: two executions
-  that read the same Pending row can both run it. The fix is a server-side compare-and-set
-  (a Scripted REST endpoint) called from inside `Request-RmaJobClaim`, whose signature does
-  not change. The heartbeat's renewal and the watchdog's requeue share the limitation.
+- `Request-RmaJobClaim` claims through the ServiceNow application's compare-and-set
+  endpoint, `POST /api/x_autps_active_dir/queue/{sys_id}/claim`, which moves a row from
+  Pending to Work in Progress only if it is still Pending and answers `won` (D23, #201).
+  `Update-RmaJobHeartbeat` and the watchdog's `Request-RmaJobRequeue` use the `heartbeat`
+  and `requeue` actions of the same endpoint. Never go back to a filtered Table API PATCH:
+  the instance ignores `sysparm_query` on a single-record PATCH (F1).
 - `try`/`finally` writes a terminal state. Throwing from the body fails the job; returning
   normally completes it. If that write itself fails, the job stays at Work in Progress until
   the watchdog requeues it.

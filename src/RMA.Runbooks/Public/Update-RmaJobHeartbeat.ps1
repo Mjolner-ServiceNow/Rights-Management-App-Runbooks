@@ -8,12 +8,13 @@ function Update-RmaJobHeartbeat {
         full directory import runs for hours, so without renewal the watchdog would requeue
         it while it was still running, and a second worker would start the same import.
 
-        The PATCH carries the same condition as the claim, plus the worker id: status=2 and
-        worker_id equal to this worker. It is also checked on the way back, against the
-        record ServiceNow returns, because nothing proves yet that the instance honours a
-        query on a single-record PATCH (see Request-RmaJobClaim). A renewal therefore never
-        reports success for a job that has finished, been requeued, or been claimed by
-        someone else.
+        The renewal is a compare-and-set on the ServiceNow side (#201): POST
+        /api/x_autps_active_dir/queue/{sys_id}/heartbeat with this worker's id. The
+        Scripted REST resource writes claimed_at, and answers won=true, only if the row is
+        in Work in Progress under this worker's id. A renewal therefore never reports
+        success for a job that has finished, been requeued, or been claimed by someone
+        else, and never touches such a row. Before #201 this was a filtered Table API
+        PATCH, which the instance applied whatever the filter (docs/DECISIONS.md F1).
 
         Invoke-RmaQueueLoop calls this from a background thread for every job it runs, so
         a runbook body does not call it itself.
@@ -34,27 +35,21 @@ function Update-RmaJobHeartbeat {
         [string] $WorkerId = (Get-RmaWorkerId)
     )
 
-    # Escaped whole: the worker id carries a slash and the machine name.
-    $query = [uri]::EscapeDataString("status=2^worker_id=$WorkerId")
-    $uri = "$($Context.BaseUri)/api/now/table/x_autps_active_dir_command_queue/$SysId" +
-    "?sysparm_query=$query&sysparm_fields=status,worker_id,claimed_at"
-
-    $body = @{ claimed_at = Get-RmaGlideDateTime } | ConvertTo-Json -Compress
+    $uri = "$($Context.BaseUri)/api/x_autps_active_dir/queue/$SysId/heartbeat"
+    $body = @{ worker_id = $WorkerId } | ConvertTo-Json -Compress
 
     if (-not $PSCmdlet.ShouldProcess("ServiceNow job $SysId", 'Renew claim')) { return $false }
 
     # Not caught. A failed request is not a lost claim, and the caller has to tell the two
-    # apart: the first is retried on the next beat, the second is not.
-    $response = Invoke-RmaRestMethod -Uri $uri -Method PATCH -Headers $Context.Headers -Body $body -MaxAttempts 2
+    # apart: the first is retried on the next beat, the second is not. Retrying a renewal
+    # is harmless, since it only moves claimed_at forward on a row this worker holds.
+    $response = Invoke-RmaRestMethod -Uri $uri -Method POST -Headers $Context.Headers -Body $body -MaxAttempts 2
 
-    $result = Get-RmaProperty -InputObject $response -Name 'result'
-    $held   = $null -ne $result -and
-    "$(Get-RmaProperty -InputObject $result -Name 'status')" -eq '2' -and
-    (Get-RmaProperty -InputObject $result -Name 'worker_id') -eq $WorkerId
+    $held = Test-RmaQueueTransition -Response $response -WorkerId $WorkerId
 
     Write-RmaLog -Level $(if ($held) { 'Debug' } else { 'Warning' }) `
         -Message $(if ($held) { 'Job claim renewed' } else { 'Job claim no longer held by this worker' }) `
-        -Data @{ sysId = $SysId; workerId = $WorkerId; held = [bool] $held }
+        -Data @{ sysId = $SysId; workerId = $WorkerId; held = $held }
 
-    [bool] $held
+    $held
 }

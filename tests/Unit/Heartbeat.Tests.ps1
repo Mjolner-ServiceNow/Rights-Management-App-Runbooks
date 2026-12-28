@@ -29,65 +29,49 @@ Describe 'Update-RmaJobHeartbeat' -Tag 'Unit' {
         Mock -ModuleName RMA.Runbooks Write-RmaLog {}
     }
 
-    It 'reports the claim held when ServiceNow returns it In Progress under this worker' {
+    It 'reports the claim held when the endpoint answers won for this worker' {
         Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-            [pscustomobject]@{ result = [pscustomobject]@{ status = '2'; worker_id = $script:WorkerId } }
+            [pscustomobject]@{ result = [pscustomobject]@{ won = $true; status = '2'; worker_id = $script:WorkerId } }
         }
 
         Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId |
         Should -BeTrue
     }
 
-    It 'filters the PATCH on status and on this worker, and writes only claimed_at' {
+    It 'POSTs this worker''s id, and nothing else, to the heartbeat action of the queue endpoint (#201)' {
         Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-            [pscustomobject]@{ result = [pscustomobject]@{ status = '2'; worker_id = $script:WorkerId } }
+            [pscustomobject]@{ result = [pscustomobject]@{ won = $true; status = '2'; worker_id = $script:WorkerId } }
         }
 
         $null = Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId
 
         Should -Invoke -ModuleName RMA.Runbooks Invoke-RmaRestMethod -Times 1 -Exactly -ParameterFilter {
-            $query = [uri]::UnescapeDataString(([regex]::Match($Uri, 'sysparm_query=([^&]+)')).Groups[1].Value)
-            $fields = @(($Body | ConvertFrom-Json).PSObject.Properties.Name)
-            $Method -eq 'PATCH' -and
-            $Uri -like "*/x_autps_active_dir_command_queue/$($script:SysId)?*" -and
-            $query -eq "status=2^worker_id=$($script:WorkerId)" -and
+            $sent = $Body | ConvertFrom-Json
             # A renewal that also wrote status could resurrect a job that has already
-            # reached a terminal state.
-            ($fields -join ',') -eq 'claimed_at' -and
-            # ISO 8601 was stored as midnight, so a renewal renewed nothing.
-            ($Body | ConvertFrom-Json -DateKind String).claimed_at -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$'
+            # reached a terminal state; the endpoint decides, and writes claimed_at itself.
+            $Method -eq 'POST' -and
+            $Uri -eq "https://contoso.service-now.com/api/x_autps_active_dir/queue/$($script:SysId)/heartbeat" -and
+            (@($sent.PSObject.Properties.Name) -join ',') -eq 'worker_id' -and $sent.worker_id -eq $script:WorkerId
         }
     }
 
-    It 'reports the claim lost when the job has already reached a terminal state' {
-        # Checked on the way back as well as in the query, because nothing proves yet that
-        # ServiceNow honours a query on a single-record PATCH.
-        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-            [pscustomobject]@{ result = [pscustomobject]@{ status = '4'; worker_id = $script:WorkerId } }
-        }
+    It 'reports the claim lost when the endpoint answers <Case>' -ForEach @(
+        @{ Case = 'won=false: the job finished, was requeued or is held by another worker'; Result = [pscustomobject]@{ won = $false; status = '4'; worker_id = 'WORKER01/0f8fad5b-d9cb-469f-a165-70867728950e' } }
+        @{ Case = 'won for another worker'; Result = [pscustomobject]@{ won = $true; status = '2'; worker_id = 'WORKER02/other' } }
+        @{ Case = 'won as a string, a shape it does not know'; Result = [pscustomobject]@{ won = 'true'; status = '2'; worker_id = 'WORKER01/0f8fad5b-d9cb-469f-a165-70867728950e' } }
+        @{ Case = 'without won'; Result = [pscustomobject]@{ status = '2'; worker_id = 'WORKER01/0f8fad5b-d9cb-469f-a165-70867728950e' } }
+        @{ Case = 'no result'; Result = $null }
+    ) {
+        $answer = [pscustomobject]@{ result = $Result }
+        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { $answer }.GetNewClosure()
 
         Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId |
         Should -BeFalse
-    }
-
-    It 'reports the claim lost when another worker holds it' {
-        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-            [pscustomobject]@{ result = [pscustomobject]@{ status = '2'; worker_id = 'WORKER02/other' } }
-        }
-
-        Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId |
-        Should -BeFalse
-    }
-
-    It 'reports the claim lost when ServiceNow returns no record' {
-        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { [pscustomobject]@{ result = $null } }
-
-        Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId |
-        Should -BeFalse
+        Should -Invoke -ModuleName RMA.Runbooks Write-RmaLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' }
     }
 
     It 'throws when the request fails, rather than reporting a lost claim' {
-        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { throw 'PATCH failed after 2 attempt(s) (HTTP 503)' }
+        Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { throw 'POST failed after 2 attempt(s) (HTTP 503)' }
 
         { Update-RmaJobHeartbeat -Context $script:Context -SysId $script:SysId -WorkerId $script:WorkerId } |
         Should -Throw '*HTTP 503*'

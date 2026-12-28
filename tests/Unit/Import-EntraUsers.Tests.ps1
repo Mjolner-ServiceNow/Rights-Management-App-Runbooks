@@ -48,6 +48,7 @@ Describe 'Import-EntraUsers' -Tag 'Unit' {
         $script:context = [pscustomobject]@{ BaseUri = 'https://contoso.service-now.com'; Headers = @{ Authorization = 'Basic x' } }
         $script:DomainId = 'd' * 32
         $script:CreatedWithinHours = 24
+        $script:ChangedWithinHours = 24
         $script:ImportBatchSize = 2
         $script:Job = [pscustomobject]@{ sys_id = 'f' * 32 }
         $script:DomainUri = "https://contoso.service-now.com/api/x_autps_active_dir/domain/$('d' * 32)"
@@ -61,10 +62,20 @@ Describe 'Import-EntraUsers' -Tag 'Unit' {
             New-TestUser -Name 'carl'
         )
 
-        # Pages $script:Users by the $top in the first request, as Graph does.
+        # Pages $script:Users by the $top in the first request, as Graph does. The audit log
+        # answers with $script:Audits; a filter on id in (...) with the users of
+        # $script:Existing it names (#195).
+        $script:Audits = @()
+        $script:Existing = @()
         $script:GraphUris = [System.Collections.Generic.List[string]]::new()
         Mock Invoke-MgGraphRequest {
             $script:GraphUris.Add($Uri)
+            if ($Uri -like 'v1.0/auditLogs/*') { return @{ value = @($script:Audits) } }
+            $decoded = [uri]::UnescapeDataString($Uri)
+            if ($decoded -match 'id in \(([^)]*)\)') {
+                $wanted = @($Matches[1] -split ',' | ForEach-Object { $_.Trim("'") })
+                return @{ value = @($script:Existing | Where-Object { $wanted -contains $_.id }) }
+            }
             $top = if ($Uri -match '\$top=(\d+)') { [int] $Matches[1] } else { 100 }
             $skip = if ($Uri -match 'skip=(\d+)') { [int] $Matches[1] } else { 0 }
             $page = @{ value = @($script:Users | Select-Object -Skip $skip -First $top) }
@@ -114,9 +125,9 @@ Describe 'Import-EntraUsers' -Tag 'Unit' {
         ) -Because 'a cleanup after importing only the new users would delete every older one'
         $script:Calls[1].Body.mailnickname | Should -Be @('adam', 'bertha')
         $script:Calls[2].Body.mailnickname | Should -Be @('carl')
-        $script:GraphUris.Count | Should -Be 2
+        $script:GraphUris.Count | Should -Be 3 -Because 'two pages of new users, then the audit log'
 
-        $script:Logged[-1].Message | Should -Be 'New Entra ID users imported'
+        $script:Logged[-1].Message | Should -Be 'New and changed Entra ID users imported'
         $script:Logged[-1].Data.users | Should -Be 3
         $script:Logged[-1].Data.inserted | Should -Be 3
         $script:Logged[-1].Data.batches | Should -Be 2
@@ -192,14 +203,73 @@ Describe 'Import-EntraUsers' -Tag 'Unit' {
 
         $script:Calls.Method | Should -Not -Contain 'PUT'
         $script:Calls.Uri | Should -Be @("$($script:DomainUri)/syncstate/updating", "$($script:DomainUri)/syncstate/ready")
-        $script:Logged[-1].Message | Should -Be 'New Entra ID users imported'
+        $script:Logged[-1].Message | Should -Be 'New and changed Entra ID users imported'
         $script:Logged[-1].Data.users | Should -Be 0
+    }
+
+    It 'imports the users the audit log names as changed, read back from Graph (#195)' {
+        $dora = New-TestUser -Name 'dora' -Override @{ jobTitle = 'New title' }
+        $erik = New-TestUser -Name 'erik'
+        $script:Existing = @($dora, $erik)
+        $script:Audits = @(
+            @{ targetResources = @(@{ type = 'User'; id = $dora.id }) }
+            @{ targetResources = @(@{ type = 'User'; id = $erik.id }, @{ type = 'Group'; id = [guid]::NewGuid().ToString() }) }
+            @{ targetResources = @(@{ type = 'User'; id = $dora.id }) }
+        )
+
+        & $script:Body $script:Job ([pscustomobject]@{})
+
+        $audit = [uri]::UnescapeDataString(@($script:GraphUris | Where-Object { $_ -like 'v1.0/auditLogs/*' })[0])
+        $audit | Should -Match "activityDateTime ge \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and category eq 'UserManagement'"
+        $lookups = @($script:GraphUris | Where-Object { [uri]::UnescapeDataString($_) -match 'id in \(' })
+        $lookups.Count | Should -Be 1 -Because 'the two users fit in one lookup, each once'
+        $changed = $script:Calls | Where-Object { $_.Method -eq 'PUT' } | Select-Object -Last 1
+        @($changed.Body.mailnickname) | Should -Be @('dora', 'erik')
+        ($changed.Body | Where-Object mailnickname -EQ 'dora').title | Should -Be 'New title'
+        $script:Logged[-1].Data.new | Should -Be 3
+        $script:Logged[-1].Data.changed | Should -Be 2
+    }
+
+    It 'does not read back a user it already imported as new' {
+        $script:Audits = @(@{ targetResources = @(@{ type = 'User'; id = $script:Users[0].id }) })
+
+        & $script:Body $script:Job ([pscustomobject]@{})
+
+        @($script:GraphUris | Where-Object { [uri]::UnescapeDataString($_) -match 'id in \(' }).Count | Should -Be 0
+    }
+
+    It 'reads changed users back 15 at a time, the limit of a filter on id in' {
+        $script:Users = @()
+        $script:Existing = @(1..16 | ForEach-Object { New-TestUser -Name "u$_" })
+        $script:Audits = @($script:Existing | ForEach-Object { @{ targetResources = @(@{ type = 'User'; id = $_.id }) } })
+
+        & $script:Body $script:Job ([pscustomobject]@{})
+
+        @($script:GraphUris | Where-Object { [uri]::UnescapeDataString($_) -match 'id in \(' }).Count | Should -Be 2
+        $script:Logged[-1].Data.changed | Should -Be 16
+    }
+
+    It 'skips, and counts, a user the audit log names but Graph no longer has' {
+        $script:Users = @()
+        $script:Audits = @(@{ targetResources = @(@{ type = 'User'; id = [guid]::NewGuid().ToString() }) })
+
+        & $script:Body $script:Job ([pscustomobject]@{})
+
+        $script:Calls.Method | Should -Not -Contain 'PUT'
+        $script:Logged[-1].Data.deleted | Should -Be 1
+    }
+
+    It 'says to grant AuditLog.Read.All when Graph refuses the audit log, and sets the domain ready' {
+        Mock Invoke-MgGraphRequest { throw 'Authorization_RequestDenied: Insufficient privileges to complete the operation.' } -ParameterFilter { $Uri -like 'v1.0/auditLogs/*' }
+
+        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '*Grant the app registration AuditLog.Read.All*'
+        $script:Calls[-1].Uri | Should -Be "$($script:DomainUri)/syncstate/ready"
     }
 
     It 'fails when ServiceNow reports a user as failed, after writing the rest, and names the user' {
         $script:Status['bertha'] = 'failed'
 
-        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 new Entra ID user(s) were not written*'
+        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 new or changed Entra ID user(s) were not written*'
 
         @($script:Calls | Where-Object Method -EQ 'PUT').Count | Should -Be 2 -Because 'the import goes on past a failed user'
         $warning = $script:Logged | Where-Object Message -EQ 'ServiceNow did not write an Entra ID user'
@@ -220,7 +290,7 @@ Describe 'Import-EntraUsers' -Tag 'Unit' {
             }
         }
 
-        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 new Entra ID user(s)*'
+        { & $script:Body $script:Job ([pscustomobject]@{}) } | Should -Throw '1 of 3 new or changed Entra ID user(s)*'
         $script:Logged.Message | Should -Contain 'ServiceNow answered for fewer Entra ID users than were sent'
     }
 

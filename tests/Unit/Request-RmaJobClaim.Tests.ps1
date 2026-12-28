@@ -1,5 +1,8 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
 
+# The claim is a compare-and-set in ServiceNow (#201): POST /queue/{sys_id}/claim answers
+# { result: { won, status, worker_id, claimed_at } }, and a lost race is a 200 with won=false.
+
 BeforeAll {
     Import-Module "$PSScriptRoot/../../src/RMA.Runbooks/RMA.Runbooks.psd1" -Force
     $script:Context = [pscustomobject]@{
@@ -13,51 +16,60 @@ BeforeAll {
 
 Describe 'Request-RmaJobClaim' -Tag 'Unit', 'Concurrency' {
 
+    BeforeEach {
+        Mock -ModuleName RMA.Runbooks Write-RmaLog {}
+    }
+
     Context 'when this worker wins the race' {
-        It 'returns true and filters the update on status=1' {
-            $captured = $null
+        It 'returns true' {
             Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-                $script:captured = $PesterBoundParameters
-                [pscustomobject]@{ result = [pscustomobject]@{ worker_id = 'WORKER-A/job-1'; status = '2' } }
+                [pscustomobject]@{ result = [pscustomobject]@{ won = $true; worker_id = 'WORKER-A/job-1'; status = '2' } }
             }
 
-            $won = Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1'
-
-            $won | Should -BeTrue
-            # The filter is the entire safety property. Without it the PATCH is
-            # unconditional and two workers both "claim" the same job.
-            Should -Invoke -ModuleName RMA.Runbooks Invoke-RmaRestMethod -Times 1 -ParameterFilter {
-                $Uri -like '*sysparm_query=status%3D1*' -and $Method -eq 'PATCH'
-            }
+            Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1' |
+            Should -BeTrue
         }
 
-        It 'writes claimed_at in the format ServiceNow stores with its time' {
+        It 'POSTs this worker''s id, and nothing else, to the claim action of the queue endpoint' {
             Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-                [pscustomobject]@{ result = [pscustomobject]@{ worker_id = 'WORKER-A/job-1'; status = '2' } }
+                [pscustomobject]@{ result = [pscustomobject]@{ won = $true; worker_id = 'WORKER-A/job-1'; status = '2' } }
             }
 
             $null = Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1'
 
-            # ISO 8601 was stored as midnight, which the watchdog reads as stale.
-            Should -Invoke -ModuleName RMA.Runbooks Invoke-RmaRestMethod -Times 1 -ParameterFilter {
-                ($Body | ConvertFrom-Json -DateKind String).claimed_at -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$'
+            # The compare-and-set is the entire safety property. The Table API PATCH it
+            # replaces ignored its filter and won rows that were not Pending (F1).
+            Should -Invoke -ModuleName RMA.Runbooks Invoke-RmaRestMethod -Times 1 -Exactly -ParameterFilter {
+                $sent = $Body | ConvertFrom-Json
+                $Method -eq 'POST' -and
+                $Uri -eq "https://contoso.service-now.com/api/x_autps_active_dir/queue/$($script:SysId)/claim" -and
+                (@($sent.PSObject.Properties.Name) -join ',') -eq 'worker_id' -and $sent.worker_id -eq 'WORKER-A/job-1'
             }
         }
-    }
 
-    Context 'when another worker already claimed the job' {
-        It 'returns false so the job is not executed twice' {
+        It 'returns true when a retried claim finds the row already claimed by this worker' {
+            # The first attempt reached ServiceNow and its answer was lost; the retry loses
+            # the race to the first attempt, which was this worker's own.
             Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod {
-                # The filtered PATCH matched nothing, or matched a row another worker owns.
-                [pscustomobject]@{ result = [pscustomobject]@{ worker_id = 'WORKER-B/job-9'; status = '2' } }
+                [pscustomobject]@{ result = [pscustomobject]@{ won = $false; worker_id = 'WORKER-A/job-1'; status = '2' } }
             }
 
             Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1' |
-            Should -BeFalse
+            Should -BeTrue
         }
+    }
 
-        It 'returns false when the filtered update matched no row at all' {
-            Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { [pscustomobject]@{ result = $null } }
+    Context 'when this worker loses' {
+        It 'returns false when the endpoint answers <Case>' -ForEach @(
+            @{ Case = 'won=false for another worker'; Result = [pscustomobject]@{ won = $false; worker_id = 'WORKER-B/job-9'; status = '2' } }
+            @{ Case = 'won=false on a finished row this worker once held'; Result = [pscustomobject]@{ won = $false; worker_id = 'WORKER-A/job-1'; status = '4' } }
+            @{ Case = 'won for another worker'; Result = [pscustomobject]@{ won = $true; worker_id = 'WORKER-B/job-9'; status = '2' } }
+            @{ Case = 'won as a string, a shape it does not know'; Result = [pscustomobject]@{ won = 'true'; worker_id = 'WORKER-A/job-1'; status = '1' } }
+            @{ Case = 'without won, as the Table API did'; Result = [pscustomobject]@{ worker_id = 'WORKER-A/job-1'; status = '1' } }
+            @{ Case = 'no result'; Result = $null }
+        ) {
+            $answer = [pscustomobject]@{ result = $Result }
+            Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { $answer }.GetNewClosure()
 
             Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1' |
             Should -BeFalse
@@ -69,7 +81,6 @@ Describe 'Request-RmaJobClaim' -Tag 'Unit', 'Concurrency' {
             # This is the Create-ADGroup defect. The old code caught the failure and ran
             # the job anyway, leaving it Pending so the next poll re-executed it.
             Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { throw 'ServiceNow 503' }
-            Mock -ModuleName RMA.Runbooks Write-RmaLog {}
 
             Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'WORKER-A/job-1' |
             Should -BeFalse
@@ -77,7 +88,6 @@ Describe 'Request-RmaJobClaim' -Tag 'Unit', 'Concurrency' {
 
         It 'logs a warning so a persistent failure is visible' {
             Mock -ModuleName RMA.Runbooks Invoke-RmaRestMethod { throw 'ServiceNow 503' }
-            Mock -ModuleName RMA.Runbooks Write-RmaLog {}
 
             $null = Request-RmaJobClaim -Context $script:Context -SysId $script:SysId -WorkerId 'W/1'
 

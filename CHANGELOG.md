@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-EntraAdministrativeUnit`**, migrated from 1.0. It reads every administrative
+  unit a Graph page of `ImportBatchSize` (200) at a time and writes each page to
+  `PUT /domain/{DomainId}/entraidadministrativeunit/insertMultiple`, which upserts on
+  `id`. When every unit was written it sends `started_at` to
+  `PATCH /domain/{DomainId}/entraidadministrativeunit/cleanup`, which marks the units
+  deleted in Entra ID as Obsolete. 1.0 read only the first 100 units and never marked a
+  deleted one. Members are not imported, as in 1.0. Both endpoints are still to be built
+  on the ServiceNow side (D14). No module change.
 - **`Import-EntraManagers`** and **`Import-EntraGuestSponsors`**, migrated from 1.0. They
   read every user (every guest, for sponsors) a Graph page at a time and write only
   `objectguid` and `manager` (or `sponsor`) to

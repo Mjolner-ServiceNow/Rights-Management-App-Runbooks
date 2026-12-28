@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-EntraAdministrativeUnit`**, migrated from 1.0. It checks the payload first
+  (a dynamic unit without a rule fails before Graph is called), fails on a unit of the
+  same name as 1.0 did (with the name escaped in the filter), sends a membership rule and
+  processing state only for a dynamic unit, and writes the new unit back with the
+  ServiceNow `sysid` through `PUT /domain/{DomainId}/entraidadministrativeunit/insertMultiple`
+  instead of 1.0's `/aadou`, failing the job when ServiceNow does not record it. The
+  endpoint is still to accept `sysid` on the ServiceNow side. No module change.
 - **`Create-EntraGroup`**, migrated from 1.0. It checks the whole payload first, fails on
   a group of the same name as 1.0 did (with the name escaped in the filter, which 1.0 did
   not do), creates the group with its owner in one request instead of adding the owner

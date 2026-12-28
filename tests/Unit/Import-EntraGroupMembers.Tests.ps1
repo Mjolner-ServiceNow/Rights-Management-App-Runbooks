@@ -133,7 +133,7 @@ Describe 'Import-EntraGroupMembers' -Tag 'Unit' {
         @{ Payload = [pscustomobject]@{ group = '11111111-2222-3333-4444-555555555555/members' } }
         @{ Payload = [pscustomobject]@{ group = 'Sales' } }
     ) {
-        param($Payload)
+        # Pester defines $Payload from the test case.
         { & $script:Body $script:Job $Payload } | Should -Throw "Payload field 'group'*"
         $script:GraphUris.Count | Should -Be 0
     }

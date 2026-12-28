@@ -162,7 +162,7 @@ Describe 'Create-EntraGroupMember' -Tag 'Unit' {
         $script:WriteStatus = 'error'
 
         { & $script:Body $script:Job ([pscustomobject]@{ group = $script:GroupId; user = $script:UserId }) } |
-            Should -Throw 'The user is a member of the Entra ID group, but ServiceNow did not record it (error: Group not found in this domain)*'
+        Should -Throw 'The user is a member of the Entra ID group, but ServiceNow did not record it (error: Group not found in this domain)*'
         Should -Invoke New-MgGroupMemberByRef -Times 1 -Exactly
     }
 }

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Add-MailboxPermission`, `Set-ExchangeOnlineFolderPermission` and
+  `Set-EntraUserExchangeOnlineFolderPermission`**, migrated from 1.0. All three are
+  idempotent, retry a mailbox Exchange Online does not know yet (D18), and check the
+  payload first. Changes from 1.0 that change what happens:
+  - `Add-MailboxPermission` gives `usertogrant` Full Access to `mailboxuser`'s mailbox.
+    1.0 had the two the other way round, and first turned the mailbox into a shared
+    mailbox, which is no longer done.
+  - The two folder runbooks find the folder by type rather than by its localised name,
+    add an entry for a grantee who has none (1.0 could only change one), and no longer
+    put the mailbox on a seven-year Litigation Hold.
+  - `Set-EntraUserExchangeOnlineFolderPermission` sets the Default entry on the user's
+    own folder. 1.0 gave the user a role on their own folder, which changed nothing.
+  No module change.
 - **`Create-ADDistributionGroup`**, migrated from 1.0 under 1.0's name, though it creates
   the group in Exchange Online. It checks the name and every member and owner address
   first, fails on a recipient of the same name with that recipient's address, and takes

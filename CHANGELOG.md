@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-EntraGroup`**, migrated from 1.0. It checks the whole payload first, fails on
+  a group of the same name as 1.0 did (with the name escaped in the filter, which 1.0 did
+  not do), creates the group with its owner in one request instead of adding the owner
+  afterwards in a sleeping retry loop, creates a Microsoft 365 group mail-enabled as Graph
+  requires (1.0 sent `mailEnabled` false for every group), and writes the new group back
+  with the ServiceNow `sysid` through `PUT /domain/{DomainId}/entraidgroup/insertMultiple`.
+  The endpoint is still to accept `sysid` on the ServiceNow side. No module change.
 - **`Create-EntraAUGroupMember`**, migrated from 1.0. It adds the group in the payload to
   the administrative unit by the two object ids it looked up, completes the job if the
   group is already a member, refuses a unit with dynamic membership, and retries a unit or

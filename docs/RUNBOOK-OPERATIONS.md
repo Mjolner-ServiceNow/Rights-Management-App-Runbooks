@@ -40,9 +40,25 @@ check identity first with `Test-RmaHealth`.
 
 ### Jobs stuck in Work in Progress
 Jobs claimed but never finished. The watchdog requeues a job once its `claimed_at` is older
-than `StaleAfterMinutes` (default 30), logging `Stranded job requeued` for each, so recovery
-takes up to `StaleAfterMinutes` plus the interval at which the application starts the
-watchdog. A requeued job runs again from the start.
+than `StaleAfterMinutes`, logging `Stranded job requeued` for each. A requeued job runs
+again from the start.
+
+How the ServiceNow application starts the watchdog
+([#110](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/110)):
+not on a fixed cadence, but once per claimed job.
+
+- The business rule **Watchdog start** (queue table, after update, status changes to `2`
+  Work in progress) schedules the event `x_autps_active_dir.watchdog_check` for
+  `claimed_at` + 61 minutes.
+- The script action **Watchdog check** starts `Invoke-RmaQueueWatchdog` for that job's
+  domain only if the row is still Work in progress. A job that finished starts nothing.
+- `Domain.requestRunbook` holds a lock per runbook and domain (stale after 15 minutes), so
+  checks that fall close together give one watchdog run, 30 seconds after the check.
+- The application passes `StaleAfterMinutes` = 60 (in `Domain.buildRunbookParameters`) and
+  not `MaxRequeue`, so its default of 50 applies.
+
+So a job that stops renewing its claim is requeued about 61–62 minutes after its last
+`claimed_at`.
 
 The watchdog filters on its `DomainId`, so it only sees one domain's queue. **Every domain
 needs its own watchdog run**; a domain without one has no recovery at all.
@@ -170,9 +186,14 @@ up by the next run that drains that command and domain. Do not edit `worker_id` 
 `claimed_at`.
 
 **Stop everything.** Runs are started by the ServiceNow application, not by an Azure
-schedule, so the stop is a ServiceNow-side control — confirm with the application team
-which one it is before you need it in anger. Nothing is lost either way: the queue is
-durable and rows accumulate at `status = 1`.
+schedule, so the stop is a ServiceNow-side control
+([#111](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/111)):
+on the **Domain** record, untick **Enable Active Directory**, **Enable Azure Active
+Directory**, or both. `Domain.requestRunbook` asks `isTargetEnabled` before it starts a
+runbook, so nothing for that directory starts while the box is unticked; the health check
+still runs. Jobs keep arriving in the queue at `status = 1`. Tick the box again to start:
+the next request starts the runbook, and it drains every Pending job of its command.
+Nothing is lost either way: the queue is durable.
 
 As an Azure-side fallback, stopping the Hybrid Worker service on the VM leaves triggered
 jobs queued in Automation rather than running them. Use it when the ServiceNow control is
@@ -198,6 +219,26 @@ start of run, so the next run uses the new value. No redeployment.
 **Upgrade a module version.** Edit the pinned version in `Initialize-RmaWorker.ps1` *and*
 the `#Requires` in the affected runbooks, in one pull request. Both must move together or
 the runbook refuses to start — which is the intended behaviour.
+
+**How the application takes the runbooks, and how to hold them back**
+([#111](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/111)).
+The ServiceNow application reads the runbooks from this repository, from the system
+properties `x_autps_active_dir.github_repo` (`Mjolner-ServiceNow/Rights-Management-App-Runbooks`),
+`x_autps_active_dir.github_branch` (`main`) and `x_autps_active_dir.github_runbook_path`
+(`src/runbooks`). `Domain.createRunbookRecordsAndPublish` lists that folder through the
+GitHub contents API, then creates, saves and publishes each runbook in the domain's
+Automation Account. It runs when a domain is created (business rule **CreateRunbook**,
+async on insert) and when the event `x_autps_active_dir.initial import` fires (script
+action **Initial Import of runbooks**, raised by the application's install fix script). It
+does not poll: a merge to `main` reaches an Automation Account only when one of those
+runs, or when the runbook is imported by hand.
+
+To hold a release back while a new module version is installed on the workers, set
+`x_autps_active_dir.github_branch` to the tag of the release the workers run (for example
+`v2.6.0`): the contents API takes a tag where it takes a branch. Set it back to `main`, or
+to the new tag, once every worker has the new module. The property
+`x_autps_active_dir.runbooksListUrl` still points at the 1.0 Azure DevOps repository; it
+belongs to the 1.0 path and is not what publishes the 2.0 runbooks.
 
 ## Diagnosing an authentication failure
 

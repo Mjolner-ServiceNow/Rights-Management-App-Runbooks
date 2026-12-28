@@ -27,7 +27,8 @@
 .NOTES
     Payload (the field names of 1.0):
       user        required; the user, as any identity Get-ADUser accepts
-      path        required; the target OU or container, as a distinguished name or objectGUID
+      path        the target OU or container, as a distinguished name or objectGUID (or ou,
+                  as the ServiceNow application sends it when a user is added to an OU)
       usersysid   the ServiceNow user record
 #>
 
@@ -182,7 +183,9 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'U
     }
 
     $identity = & $required 'user'
-    $pathIdentity = & $required 'path'
+    # The ServiceNow application's Domain.createOUMemberUser sends the target as ou.
+    $pathIdentity = & $optional 'path'
+    if (-not $pathIdentity) { $pathIdentity = & $required 'ou' }
 
     try {
         $target = (Get-ADObject -Identity $pathIdentity @server).DistinguishedName

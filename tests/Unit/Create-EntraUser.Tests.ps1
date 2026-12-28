@@ -114,7 +114,15 @@ Describe 'Create-EntraUser' -Tag 'Unit', 'Security' {
             }
         }
         $script:WriteBack = $null
-        Mock Invoke-RmaRestMethod { $script:WriteBack = @{ Method = $Method; Uri = $Uri; Body = $Body } }
+        $script:WriteStatus = 'updated'
+        Mock Invoke-RmaRestMethod {
+            $script:WriteBack = @{ Method = $Method; Uri = $Uri; Body = [Text.Encoding]::UTF8.GetString($Body) }
+            [pscustomobject]@{ result = [pscustomobject]@{
+                    inserted = 0; updated = 1
+                    results = @([pscustomobject]@{ index = 0; status = $script:WriteStatus; message = 'Insert failed (ACL or data policy)' })
+                }
+            }
+        }
     }
 
     It 'handles the Create-EntraUser command' {
@@ -157,13 +165,22 @@ Describe 'Create-EntraUser' -Tag 'Unit', 'Security' {
         $script:Logged[-1].Data.queueSysId | Should -Be ('f' * 32)
 
         $script:WriteBack.Method | Should -Be 'PUT'
-        $script:WriteBack.Uri | Should -Be "https://contoso.service-now.com/api/x_autps_active_dir/domain/$('b' * 32)/user"
-        $sent = $script:WriteBack.Body | ConvertFrom-Json
-        $sent.sysid | Should -Be ('a' * 32)
-        $sent.userprincipalname | Should -Be 'jdoe@contoso.com'
-        $sent.displayname | Should -Be 'John Doe'
-        $sent.objectguid | Should -Be '44444444-4444-4444-4444-444444444444'
-        $sent.enabled | Should -BeTrue
+        # The Entra ID user endpoint, not /user, which is Active Directory's (#40).
+        $script:WriteBack.Uri | Should -Be "https://contoso.service-now.com/api/x_autps_active_dir/domain/$('b' * 32)/entraiduser/insertMultiple"
+        $sent = @($script:WriteBack.Body | ConvertFrom-Json)
+        $sent.Count | Should -Be 1
+        $sent[0].sysid | Should -Be ('a' * 32)
+        $sent[0].userprincipalname | Should -Be 'jdoe@contoso.com'
+        $sent[0].username | Should -Be 'jdoe'
+        $sent[0].name | Should -Be 'John Doe'
+        $sent[0].objectguid | Should -Be '44444444-4444-4444-4444-444444444444'
+        $sent[0].enabled | Should -BeTrue
+        $sent[0].usertype | Should -Be 'Member'
+        $sent[0].title | Should -Be 'Accountant'
+        $sent[0].company | Should -Be 'Contoso'
+        $sent[0].mobile | Should -Be '+1 555 0100'
+        $sent[0].office_phone | Should -Be '+1 555 0199'
+        $sent[0].officelocation | Should -Be 'HQ 4.12'
     }
 
     It 'creates the user from the required fields alone when every optional field is absent' {
@@ -172,7 +189,8 @@ Describe 'Create-EntraUser' -Tag 'Unit', 'Security' {
         $script:Sent.Keys | Sort-Object | Should -Be @(
             'AccountEnabled', 'DisplayName', 'MailNickname', 'PasswordProfile', 'UserPrincipalName')
         $script:Sent.DisplayName | Should -BeExactly 'jdoe'
-        ($script:WriteBack.Body | ConvertFrom-Json).sysid | Should -BeNullOrEmpty
+        @($script:WriteBack.Body | ConvertFrom-Json)[0].PSObject.Properties.Name | Should -Not -Contain 'sysid'
+        @($script:WriteBack.Body | ConvertFrom-Json)[0].PSObject.Properties.Name | Should -Not -Contain 'city'
     }
 
     It 'leaves out an optional field that is empty or blank' {
@@ -276,6 +294,13 @@ Describe 'Create-EntraUser' -Tag 'Unit', 'Security' {
         Should -Invoke Invoke-RmaRestMethod -Times 0 -Exactly
         $script:Logged[-1].Level | Should -Be 'Warning'
         $script:Logged[-1].Message | Should -Be 'User already exists; treating as success'
+    }
+
+    It 'fails, naming the created user, when ServiceNow does not record it' {
+        $script:WriteStatus = 'error'
+
+        { Invoke-Body ([pscustomobject]$script:Full) } |
+        Should -Throw "Entra ID user 'jdoe@contoso.com' was created (44444444-4444-4444-4444-444444444444), but ServiceNow did not record it (error: Insert failed (ACL or data policy)). Do not run the job again*"
     }
 
     It 'passes a Graph failure on create through, without a write-back' {

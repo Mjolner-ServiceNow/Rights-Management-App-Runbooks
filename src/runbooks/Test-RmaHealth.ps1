@@ -8,7 +8,8 @@
 .DESCRIPTION
     Proves every dependency of the platform works end to end without mutating anything:
     managed identity, Key Vault, ServiceNow and the command queue always, then Graph and
-    Active Directory for whichever of the two the domain uses.
+    Exchange Online for a domain that uses Entra ID, and Active Directory for one that
+    uses it.
 
     The result goes to ServiceNow as JSON, sent with PATCH to the domain's health endpoint
     (/api/x_autps_active_dir/domain/{DomainId}/health), and is printed to the job output
@@ -29,7 +30,12 @@
     infrastructure deployment with a broken identity looks identical to a working one
     until the first real job fails.
 .PARAMETER TenantId
-    Entra tenant ID. Passed with ApplicationId, adds the Microsoft Graph check.
+    Entra tenant ID. Passed with ApplicationId, adds the Microsoft Graph check and the
+    Exchange Online check. The Exchange check connects as the Exchange runbooks do, with
+    the organization read from Graph (D20), and reads one mailbox: that proves the
+    consent for Exchange.ManageAsApp and an Exchange role on the app, which the Graph
+    check does not (#31). It does not prove the role may change mailboxes; nothing can
+    without changing one.
 .PARAMETER DomainController
     Host name or IP address of a domain controller for the domain. Passed with AdUserName,
     adds the Active Directory check.
@@ -133,6 +139,29 @@ if ($checkEntra) {
             -ManagedIdentityClientId $ManagedIdentityClientId `
             -ApplicationId $ApplicationId -TenantId $TenantId
         "federated token acquired for tenant $TenantId"
+    }
+}
+
+if ($checkEntra) {
+    Add-Check 'Exchange Online connection' {
+        if (-not $script:context) { throw 'Skipped: prerequisite check did not complete.' }
+        try {
+            # As the Exchange runbooks connect: Graph first, for the organization (D20).
+            Connect-RmaGraph -Context $script:context -TenantId $TenantId -ApplicationId $ApplicationId
+            Connect-RmaExchange -Context $script:context -TenantId $TenantId -ApplicationId $ApplicationId
+            $null = @(Get-EXOMailbox -ResultSize 1 -ErrorAction Stop)
+        } catch {
+            # The two causes an installation meets, each with what to do about it.
+            $reason = $_.Exception.Message
+            if ($reason -match 'role assigned to application|isn''t supported in this scenario') {
+                throw "The app registration has no Exchange role. Assign it one, such as Exchange Recipient Administrator, in Entra ID roles. Exchange said: $reason"
+            }
+            if ($reason -match 'AADSTS65001|AADSTS7000|consent|\b401\b|Unauthorized') {
+                throw "Exchange Online refused the token. Grant admin consent for Exchange.ManageAsApp (Office 365 Exchange Online) on the app registration. Exchange said: $reason"
+            }
+            throw
+        }
+        'connected and read a mailbox'
     }
 }
 

@@ -45,9 +45,21 @@ BeforeAll {
             param([string] $Server, [pscredential] $Credential)
         }
     }
+
+    # Stand-in for ExchangeOnlineManagement, for the Exchange Online check (#31).
+    $script:StubbedExo = -not (Get-Command Get-EXOMailbox -ErrorAction Ignore)
+    if ($script:StubbedExo) {
+        function global:Get-EXOMailbox {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '',
+                Justification = 'Stand-in for a cmdlet this runner does not have installed.')]
+            [CmdletBinding()]
+            param($ResultSize)
+        }
+    }
 }
 
 AfterAll {
+    if ($script:StubbedExo) { Remove-Item -Path Function:\Get-EXOMailbox -ErrorAction SilentlyContinue }
     $env:PSModulePath = $script:SavedModulePath
     $PSStyle.OutputRendering = $script:SavedRendering
     if ($script:StubbedAd) { Remove-Item -Path Function:\Get-ADDomain -ErrorAction SilentlyContinue }
@@ -75,7 +87,13 @@ Describe 'Test-RmaHealth choice of checks' -Tag 'Unit' {
     BeforeAll {
         Mock Write-RmaLog {}
         Mock Get-RmaAccessToken { 'token' }
-        Mock Test-RmaPrerequisite { [pscustomobject]@{ PSTypeName = 'Rma.ServiceNowContext'; Instance = 'contoso'; BaseUri = 'https://contoso.service-now.com'; Headers = @{} } }
+        # Both type names, as the real context has: Connect-RmaGraph and Connect-RmaExchange
+        # take an Rma.Context, Get-RmaPendingJob an Rma.ServiceNowContext.
+        Mock Test-RmaPrerequisite {
+            $context = [pscustomobject]@{ PSTypeName = 'Rma.Context'; Instance = 'contoso'; BaseUri = 'https://contoso.service-now.com'; Headers = @{} }
+            $context.PSObject.TypeNames.Insert(1, 'Rma.ServiceNowContext')
+            $context
+        }
         Mock Invoke-RmaRestMethod {}
         # An empty queue is the normal state: nothing queues Test-RmaHealth jobs. It comes
         # back as nothing at all, and under StrictMode `$null.Count` throws, which failed
@@ -83,14 +101,41 @@ Describe 'Test-RmaHealth choice of checks' -Tag 'Unit' {
         Mock Get-RmaPendingJob { @() }
         Mock Get-RmaSecret { [pscredential]::new('CONTOSO\svc.rma', [securestring]::new()) }
         Mock Get-ADDomain { [pscustomobject]@{ DNSRoot = 'contoso.com' } }
+        Mock Connect-RmaGraph {}
+        Mock Connect-RmaExchange {}
+        Mock Get-EXOMailbox { [pscustomobject]@{ Name = 'any' } }
     }
 
     It 'runs the Graph check and not the AD check for a domain with only Entra' {
         $output = & $script:Runbook @script:Common @script:Entra | Out-String
 
         $output | Should -Match 'Microsoft Graph token exchange'
+        $output | Should -Match 'Exchange Online connection'
         $output | Should -Not -Match 'Active Directory reachable'
         Should -Invoke Get-ADDomain -Times 0 -Exactly
+    }
+
+    It 'connects to Exchange Online as the Exchange runbooks do and reads one mailbox (#31)' {
+        $null = & $script:Runbook @script:Common @script:Entra
+
+        Should -Invoke Connect-RmaGraph -Times 1 -Exactly -ParameterFilter { $TenantId -eq $script:Entra.TenantId -and $ApplicationId -eq $script:Entra.ApplicationId }
+        Should -Invoke Connect-RmaExchange -Times 1 -Exactly
+        Should -Invoke Get-EXOMailbox -Times 1 -Exactly -ParameterFilter { $ResultSize -eq 1 }
+    }
+
+    It 'says what to do when <Case>' -ForEach @(
+        @{ Case = 'the app has no Exchange role'; Message = "The role assigned to application 0000 isn't supported in this scenario."; Expected = 'no Exchange role*Exchange Recipient Administrator' }
+        @{ Case = 'Exchange.ManageAsApp has no consent'; Message = 'AADSTS65001: The user or administrator has not consented to use the application.'; Expected = 'Grant admin consent for Exchange.ManageAsApp' }
+    ) {
+        # Not $script:: inside the mock that is the runbook's script scope, not this file's.
+        $exchangeError = $Message
+        Mock Connect-RmaExchange { throw $exchangeError }
+
+        { & $script:Runbook @script:Common @script:Entra 6>$null } | Should -Throw 'Health check failed: Exchange Online connection*'
+        # The checks are printed before the job fails, each with its reason.
+        $printed = [System.Collections.Generic.List[object]]::new()
+        try { & $script:Runbook @script:Common @script:Entra 6>$null | ForEach-Object { $printed.Add($_) } } catch { $null = $_ }
+        ($printed -join "`n") | Should -BeLike "*FAIL  Exchange Online connection*$Expected*"
     }
 
     It 'runs the AD check and not the Graph check for a domain with only Active Directory' {
@@ -100,7 +145,9 @@ Describe 'Test-RmaHealth choice of checks' -Tag 'Unit' {
 
         $output | Should -Match 'Active Directory reachable'
         $output | Should -Not -Match 'Microsoft Graph token exchange'
+        $output | Should -Not -Match 'Exchange Online connection'
         Should -Invoke Get-RmaAccessToken -Times 0 -Exactly -ParameterFilter { $Federated }
+        Should -Invoke Connect-RmaExchange -Times 0 -Exactly
     }
 
     It 'runs both checks when both pairs are passed' {
@@ -137,6 +184,11 @@ Describe 'Test-RmaHealth end to end' -Tag 'Unit' {
                 default { throw "Unexpected request to $Uri" }
             }
         }
+        # Connecting to Graph and Exchange Online needs their modules, which CI does not
+        # have; the connections are proven by their own tests.
+        Mock Connect-RmaGraph {}
+        Mock Connect-RmaExchange {}
+        Mock Get-EXOMailbox { [pscustomobject]@{ Name = 'any' } }
     }
 
     It 'passes every check when every dependency answers' {
@@ -164,10 +216,17 @@ Describe 'Test-RmaHealth report to ServiceNow' -Tag 'Unit' {
     BeforeAll {
         Mock Write-RmaLog {}
         Mock Get-RmaAccessToken { 'token' }
-        Mock Test-RmaPrerequisite { [pscustomobject]@{ PSTypeName = 'Rma.ServiceNowContext'; Instance = 'contoso'; BaseUri = 'https://contoso.service-now.com'; Headers = @{ Authorization = 'Basic x' } } }
+        Mock Test-RmaPrerequisite {
+            $context = [pscustomobject]@{ PSTypeName = 'Rma.Context'; Instance = 'contoso'; BaseUri = 'https://contoso.service-now.com'; Headers = @{ Authorization = 'Basic x' } }
+            $context.PSObject.TypeNames.Insert(1, 'Rma.ServiceNowContext')
+            $context
+        }
         Mock Get-RmaPendingJob { @() }
         Mock Get-RmaSecret { [pscredential]::new('CONTOSO\svc.rma', [securestring]::new()) }
         Mock Get-ADDomain { [pscustomobject]@{ DNSRoot = 'contoso.com' } }
+        Mock Connect-RmaGraph {}
+        Mock Connect-RmaExchange {}
+        Mock Get-EXOMailbox { [pscustomobject]@{ Name = 'any' } }
 
         # Every body sent, so a test can parse back what ServiceNow would receive.
         # Not $script:Bodies: inside the mock that is the runbook's script scope, not this file's.
@@ -188,18 +247,19 @@ Describe 'Test-RmaHealth report to ServiceNow' -Tag 'Unit' {
         }
         $report = & $script:Posted
         $report.status | Should -Be 'pass'
-        $report.passed | Should -Be 5
-        $report.total | Should -Be 5
+        $report.passed | Should -Be 6
+        $report.total | Should -Be 6
         $report.worker | Should -Be ([Environment]::MachineName)
         $report.checks.name | Should -Be @(
             'Managed identity token'
             'Key Vault + ServiceNow'
             'Microsoft Graph token exchange'
+            'Exchange Online connection'
             'ServiceNow command queue readable'
             'Active Directory reachable'
         )
         $report.checks.status | Should -Not -Contain 'fail'
-        $report.checks[4].detail | Should -Be 'contacted dc01.contoso.com as CONTOSO\svc.rma (contoso.com)'
+        $report.checks[5].detail | Should -Be 'contacted dc01.contoso.com as CONTOSO\svc.rma (contoso.com)'
     }
 
     It 'writes checked_at as UTC in the format ServiceNow keeps a Date/Time in' {

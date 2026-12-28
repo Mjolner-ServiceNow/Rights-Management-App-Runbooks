@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-EntraGroupMember`**, migrated from 1.0. It adds the user in the payload to the
+  group by the two object ids it looked up, completes the job if the user is already a
+  member, refuses a group with dynamic membership, and retries a group or user Graph does
+  not know yet (D18). It then records the membership through
+  `PUT /domain/{DomainId}/entraidgroupmember/insertMultiple`. 1.0 always ran its failure
+  callback after a successful addition, which set the ServiceNow record Failed. No module
+  change.
 - **`Import-ADGroups`**, **`Import-ADGroupMembers`**, **`Import-ADManagers`** and
   **`Import-ADOrganizationalUnits`**, migrated from 1.0. No module change.
   - `Import-ADGroups` imports the groups changed in the last `ChangedWithinHours` (24)

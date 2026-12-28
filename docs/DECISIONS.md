@@ -513,6 +513,36 @@ Consequences:
   the password does not reach `sys_audit` or `sys_history_line`. Turning auditing on for
   the table would undo this; `input` should then get the `no_audit` attribute.
 
+### D22. Changed Entra ID users are found in the audit log
+
+*2026-12-28, [#195](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/195).*
+
+The hourly `Import-EntraUsers` imported only users created in the window, as 1.0 did, so a
+change to an existing user reached ServiceNow only with the next full import. A Graph user
+has no last-modified property to filter on.
+
+Decided: the same job also reads the Entra audit log (`/auditLogs/directoryAudits`) for
+`UserManagement` events in the last `ChangedWithinHours` (24) hours, takes every user they
+name, and reads those users back from Graph, 15 at a time (the limit of `id in`), to write
+them through `/entraiduser/insertMultiple` as the new users are. A user the audit log names
+that Graph no longer has was deleted and is skipped; the full import's cleanup marks it.
+
+Not chosen: Graph's delta query. It needs the delta link kept between runs, per domain,
+which this repository has nowhere to keep (D7) without a new field and endpoint in
+ServiceNow, and a full resynchronisation when the link expires. The audit log needs no
+state: like `Import-ADUsers`' `whenChanged`, the window overlaps the cadence.
+
+Consequences:
+
+- The app registration needs `AuditLog.Read.All`. Without it the job fails with a message
+  that says so.
+- The audit log lags by minutes, rarely more; the 24-hour window covers that. The tenant
+  keeps audit events for 7 days, or 30 with Entra ID P1, which bounds how far back a
+  missed run can be caught up; the full import covers anything older.
+- Every user touched by any `UserManagement` event is read again, including events that
+  change nothing ServiceNow stores (a licence change, for example). Writing such a user
+  again is a harmless upsert.
+
 ### F1. The job claim is not atomic on the instance it was tested on
 
 *2026-09-30, ServiceNow test instance. Unresolved.*

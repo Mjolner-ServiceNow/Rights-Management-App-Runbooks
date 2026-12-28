@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-EntraUsers` imports changed users, not only new ones** (#195). After the users
+  created in the window it reads the Entra audit log for `UserManagement` events in the
+  last `ChangedWithinHours` (24) hours and imports every user they name, 15 users per
+  Graph lookup. A user the log names who is gone is skipped and left to the full import's
+  cleanup. The app registration needs `AuditLog.Read.All` with admin consent; without it
+  the job fails and says so (D22). No module change.
 - **`Test-RmaHealth` checks Exchange Online** (#31). For a domain that uses Entra ID it
   connects to Exchange Online as the Exchange runbooks do, with the organization read
   from Graph (D20), and reads one mailbox. That proves the admin consent for

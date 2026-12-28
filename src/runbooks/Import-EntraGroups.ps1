@@ -39,7 +39,8 @@
     The fields are 1.0's. grouptype and membershiptype keep 1.0's values, since they are
     ServiceNow choices: 'microsoft365', 'Distribution', 'security' or 'Unknown', and
     'assigned', 'dynamicuser' or 'dynamicdevice'. A mail-enabled security group is
-    'Unknown', as in 1.0.
+    'Unknown', as in 1.0. source is 'Windows Server AD' for a group synchronised from
+    on-premises AD, else 'Cloud', as Initial-Import-EntraGroups sends it.
 
     Every value that is empty in Entra ID is sent as an empty string, never as null. The
     user endpoints clear a field given an empty string and leave a field given null as it
@@ -91,7 +92,7 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
     $domainUri = "$($context.BaseUri)/api/x_autps_active_dir/domain/$DomainId"
     $select = @(
         'description', 'displayName', 'groupTypes', 'id', 'isAssignableToRole', 'mailEnabled', 'mailNickname',
-        'membershipRule', 'securityEnabled'
+        'membershipRule', 'onPremisesDomainName', 'securityEnabled'
     ) -join ','
     $since = [datetime]::UtcNow.AddHours(-$CreatedWithinHours).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture)
 
@@ -178,6 +179,7 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
                         name               = $group['displayName']
                         objectguid         = "$($group['id'])"
                         securityenabled    = $group['securityEnabled']
+                        source             = [string]::IsNullOrWhiteSpace("$($group['onPremisesDomainName'])") ? 'Cloud' : 'Windows Server AD'
                     }
                     # An empty string clears the field in ServiceNow; null would leave it as it was.
                     foreach ($key in @($record.Keys)) { if ($null -eq $record[$key]) { $record[$key] = '' } }

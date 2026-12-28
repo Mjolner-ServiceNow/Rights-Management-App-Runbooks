@@ -86,6 +86,16 @@ and runs safely on forks.
 | [`Remove-ADUser`](src/runbooks/Remove-ADUser.ps1) | The ServiceNow application, per request | Deletes an AD user; a user already gone completes the job |
 | [`Remove-ADGroup`](src/runbooks/Remove-ADGroup.ps1) | The ServiceNow application, per request | Deletes an AD group; a group already gone completes the job |
 | [`Remove-ADGroupMember`](src/runbooks/Remove-ADGroupMember.ps1) | The ServiceNow application, per request | Removes a user from an AD group; a membership already gone completes the job |
+| [`Create-ADUser`](src/runbooks/Create-ADUser.ps1) | The ServiceNow application, per request | Creates an AD user with all its attributes in one call and writes it back through `/aduser/insertMultiple`; a taken sAMAccountName or UPN fails the job |
+| [`Update-ADUser`](src/runbooks/Update-ADUser.ps1) | The ServiceNow application, per request | Sets or clears the listed attributes of an AD user in one call and writes it back; other payload fields are ignored |
+| [`Update-ADUserName`](src/runbooks/Update-ADUserName.ps1) | The ServiceNow application, per request | Renames an AD user (its CN) and writes it back |
+| [`Update-ADUserPath`](src/runbooks/Update-ADUserPath.ps1) | The ServiceNow application, per request | Moves an AD user to another OU or container and writes it back |
+| [`Change-ADSamaccountname`](src/runbooks/Change-ADSamaccountname.ps1) | The ServiceNow application, per request | Changes an AD user's sAMAccountName after checking it is free, and writes it back |
+| [`Create-ADGroup`](src/runbooks/Create-ADGroup.ps1) | The ServiceNow application, per request | Creates an AD group and writes it back through `/adgroup/insertMultiple`; a taken name fails the job |
+| [`Update-ADGroup`](src/runbooks/Update-ADGroup.ps1) | The ServiceNow application, per request | Updates an AD group's description, notes, manager, scope and category, and writes it back |
+| [`Create-ADGroupMember`](src/runbooks/Create-ADGroupMember.ps1) | The ServiceNow application, per request | Adds an AD user to a group, optionally with a time to live; one already a member completes the job |
+| [`Create-ADOrganizationalUnit`](src/runbooks/Create-ADOrganizationalUnit.ps1) | The ServiceNow application, per request | Creates an OU and writes it back through `/adorganizationalunit/insertMultiple`; one of the same name under the parent fails the job |
+| [`Update-ADOrganizationalUnit`](src/runbooks/Update-ADOrganizationalUnit.ps1) | The ServiceNow application, per request | Sets or clears an OU's display name, description, city and country, and writes it back |
 | [`Move-ADGroupToOrganizationalUnit`](src/runbooks/Move-ADGroupToOrganizationalUnit.ps1) | The ServiceNow application, per request | Moves an AD group to another OU |
 | [`Remove-ADOrganizationalUnit`](src/runbooks/Remove-ADOrganizationalUnit.ps1) | The ServiceNow application, per request | Deletes an empty, unprotected OU; refuses a protected or non-empty one |
 | [`Set-ADUserPassword`](src/runbooks/Set-ADUserPassword.ps1) | The ServiceNow application, per request | Resets an AD user's password; optionally requires a change at next logon and unlocks |

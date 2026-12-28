@@ -262,14 +262,46 @@ every resource. Paths are case-sensitive: `/adUser/insertMultiple` answers 400. 
 | `useradmanager` | Entra ID | `entraidusermanager` |
 | `useradsponsors` | Entra ID | `entraidusersponsor` |
 
-Delivered so far: `aduser` and `entraiduser`
-([#106](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/106)).
-
 `health` and `syncstate` belong to the domain, not to a directory, and keep their names.
-Still open in
-[#35](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/35):
-whether single-record writes from the Create and Update runbooks also go through
-`/insertMultiple`, and the endpoint's path, body and response.
+
+*Update 2026-12-28, the contract as built
+([#106](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/106)):*
+
+- **Path and method.** `PUT /api/x_autps_active_dir/domain/{DomainId}/<resource>/insertMultiple`.
+  `/cleanup` is `PATCH` on the same resource.
+- **Body.** A JSON array of records, or an object holding the array (`{ "users": [...] }`,
+  `{ "groups": [...] }`). At most 200 records per request for users, Entra groups and
+  administrative units, 1000 for AD groups and OUs. Field names are the table's column
+  names. An empty string clears a field; a field left out is not changed.
+- **Upsert key.** `objectguid` for users and groups, `id` for OUs and administrative units,
+  the group's `groupguid` plus the member's `objectguid` for group members. A record that
+  carries `sysid` is found by its ServiceNow sys_id instead, within the domain in the path:
+  that is how a record created in ServiceNow, which has no object id yet, gets one from
+  the Create runbook that made the object. Every write sets `sync_state` to Ready and
+  `last_imported` to now, without business rules (`setWorkflow(false)`).
+- **Update mode.** `{ "mode": "update", "users": [...] }` updates only users ServiceNow
+  already has, creates none, and leaves `sync_state` and `last_imported` alone. The
+  manager imports use it.
+- **Response.** `200` with `total`, `inserted`, `updated`, `skipped` where it applies,
+  `failed`, and `results`: one entry per record with its `index`, `status` (`inserted`,
+  `updated`, `skipped` or `error`), `sys_id`, and `message` for an error. Groups also
+  carry `sync_policy`. A runbook fails the job on any entry that is not inserted or
+  updated (or skipped, where skipping is expected). `400` and `413` mean the request as a
+  whole was refused.
+- **Single records.** The Create and Update runbooks write their one record through
+  `/insertMultiple` too, with `sysid`.
+- **Cleanup.** `PATCH .../<resource>/cleanup` with `{ "started_at": "yyyy-MM-dd HH:mm:ss" }`
+  (UTC), plus `groupguid` for group members. Records that are Ready, were created before
+  `started_at` and not written since are marked Obsolete; nothing is deleted. Without a
+  valid `started_at` nothing is marked. The full imports call it only when no record of
+  the run failed (D12).
+
+Delivered: `aduser`, `entraiduser`, `adgroup`, `entraidgroup`, `adgroupmember`,
+`entraidgroupmember`, `adorganizationalunit` and `entraidadministrativeunit`, each with
+`/insertMultiple` and `/cleanup`. The manager and sponsor imports write through the user
+resources in update mode, so `adusermanager`, `entraidusermanager` and
+`entraidusersponsor` were not needed. `entraidadministrativeunitmember` is not used:
+nothing writes administrative unit members back.
 
 ### D15. A delete whose object is already gone completes
 

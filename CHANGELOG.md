@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-EntraManagers`** and **`Import-EntraGuestSponsors`**, migrated from 1.0. They
+  read every user (every guest, for sponsors) a Graph page at a time and write only
+  `objectguid` and `manager` (or `sponsor`) to
+  `PUT /domain/{DomainId}/entraiduser/insertMultiple` with `"mode": "update"`, so a user
+  ServiceNow does not have is skipped instead of created. A user without a manager or
+  sponsor is sent an empty string, which clears the field. 1.0 never cleared a removed
+  manager or sponsor, read only the first 100 guests, and called `/user/cleanup`, 1.0's
+  cleanup of Active Directory users, after both. Update mode is still to be added to the
+  endpoint on the ServiceNow side. No module change.
 - **`Initial-Import-ADGroups`**, migrated from 1.0. It reads every AD group first, then
   writes them in batches of `ImportBatchSize` (200) to
   `PUT /domain/{DomainId}/adgroup/insertMultiple`; for each group with a `sync_policy`

@@ -453,6 +453,34 @@ Exchange, so the 1.0 runbook hid nothing. 2.0 hides the mailbox with `Set-Mailbo
 on-premises AD fails the job (D16): for such a user the setting is mastered on-premises, in
 `msExchHideFromAddressLists`.
 
+### D21. A finished password job loses its password from the queue
+
+*2026-12-28, [#130](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/130).*
+
+`Create-ADUser`, `Create-EntraUser`, `Set-ADUserPassword` and `Set-EntraUserPassword` carry
+the password in the queue row's `input`, which is base64 and so readable by anyone who can
+read `x_autps_active_dir_command_queue`. The runbooks read `input` once, when they start a
+job, and never write it.
+
+Decided: a *before update* business rule on the queue table, **Remove password from
+finished job**, removes the `password` field from `input` when a row of one of those four
+commands changes to Completed (`4`) or Failed (`3`). The rest of the payload stays, so a
+finished row still shows what was asked. A row whose `input` cannot be decoded as JSON has
+`input` cleared instead. A background script did the same once for the rows that had
+already finished.
+
+Not chosen: encrypting the field, which would need a key on the worker; and a short
+retention, which would also lose the history of every other command.
+
+Consequences:
+
+- A Failed password job set back to Pending by hand fails with *Payload field 'password'
+  is empty*. Queue a new job instead. Retries and the watchdog's requeue never pass
+  through Completed or Failed, so they keep the password.
+- The queue table is not audited (`audit` is false on the collection and on `input`), so
+  the password does not reach `sys_audit` or `sys_history_line`. Turning auditing on for
+  the table would undo this; `input` should then get the `no_audit` attribute.
+
 ### F1. The job claim is not atomic on the instance it was tested on
 
 *2026-09-30, ServiceNow test instance. Unresolved.*
@@ -501,7 +529,12 @@ an exact copy.
 characters. The integration account gets 403 on `sys_dictionary`, so field definitions
 cannot be read through the API.
 
-`input` is base64 of a small JSON object carrying only `action`, for example
+`input` is a String of at most 1000 characters (`max_length`, seen in the dictionary on
+2026-12-28). Base64 makes a payload a third longer, so that holds about 750 bytes of
+JSON: a `Create-ADUser` job with many attributes can exceed it, and a cut-off `input`
+fails the job when it is decoded. Raise it before the create runbooks are used.
+
+For the imports, `input` is base64 of a small JSON object carrying only `action`, for example
 `{"action": "Import-EntraUsers"}`. Rows for Import-EntraManagers come from a different
 actor and use single quotes, `{'action' : 'Import-EntraManagers'}`. PowerShell 7's
 `ConvertFrom-Json` accepts that; a strict parser would not.

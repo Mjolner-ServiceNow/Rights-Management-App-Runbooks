@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-ADGroups`**, **`Import-ADGroupMembers`**, **`Import-ADManagers`** and
+  **`Import-ADOrganizationalUnits`**, migrated from 1.0. No module change.
+  - `Import-ADGroups` imports the groups changed in the last `ChangedWithinHours` (24)
+    hours (`whenChanged`, so changed memberships come too; 1.0 took only new groups) and
+    the members of synced groups, with each synced group's member cleanup. It calls no
+    group cleanup; 1.0 called `/adgroup/cleanup`, then the Entra ID group cleanup.
+  - `Import-ADGroupMembers` reads one group's members with one `(memberOf=<DN>)` search,
+    without the 5,000-member limit and without one lookup per member, writes them to
+    `/adgroupmember/insertMultiple` and then calls `/adgroupmember/cleanup` for the group.
+    1.0 swallowed every failed member and called the Entra ID group cleanup.
+  - `Import-ADManagers` writes every user's manager DN to `/aduser/insertMultiple` in
+    update mode; an empty manager clears it. 1.0 looked every manager up separately,
+    never cleared a removed one, and called `/user/cleanup`.
+  - `Import-ADOrganizationalUnits` is now a full import of every OU with
+    `/adorganizationalunit/cleanup` afterwards. 1.0 took only the OUs created since the
+    previous day and had no initial OU import, so existing OUs never reached ServiceNow.
+  Update mode in `/aduser/insertMultiple` and the `adorganizationalunit` endpoints are
+  still to be built on the ServiceNow side (D14).
 - **`Import-EntraAdministrativeUnit`**, migrated from 1.0. It reads every administrative
   unit a Graph page of `ImportBatchSize` (200) at a time and writes each page to
   `PUT /domain/{DomainId}/entraidadministrativeunit/insertMultiple`, which upserts on

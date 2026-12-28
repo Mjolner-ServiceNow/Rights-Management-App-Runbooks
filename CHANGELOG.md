@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Import-EntraGroups`**, migrated from 1.0. It imports the Entra ID groups created in
+  the last `CreatedWithinHours` (24) hours, asking Graph for only those with an advanced
+  query instead of reading every group, and writes them a page of `ImportBatchSize` (200)
+  at a time to `PUT /domain/{DomainId}/entraidgroup/insertMultiple`. For each group the
+  endpoint answers with a `sync_policy` above 0 it writes every direct member, every page
+  of them, to `/entraidgroupmember/insertMultiple`; 1.0 read only the first 100. It calls
+  no cleanup: 1.0 called `/adgroup/cleanup` after writing only the new groups. Both
+  endpoints are still to be built on the ServiceNow side (D14). No module change.
 - **`Import-ADUsers`**, migrated from 1.0. 1.0 filtered on `whenCreated` without
   requesting it, so it never imported a user, and called the AD user cleanup afterwards,
   which would have removed every older user. It reads the users whose `whenChanged`

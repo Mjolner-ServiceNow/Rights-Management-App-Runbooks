@@ -58,15 +58,13 @@ Nothing on the ServiceNow side is verified here. The Azure-side consequences sti
 **duplicate-execution test** in section 6 proves the job claim works end to end, which is
 the behaviour that depends on the queue columns and on the conditional `PATCH` being atomic.
 
-**It is not atomic today.** On 30 September 2026, on a ServiceNow test instance, the Table
-API was found to ignore `sysparm_query` on a single-record `PATCH`: `Request-RmaJobClaim`'s
-claim succeeds on any row, and its read-back proves only that this worker wrote last. Two
-executions that read the same Pending row can both run it. The fix is a server-side
-compare-and-set — a Scripted REST endpoint in the ServiceNow application — behind the same
-`Request-RmaJobClaim` signature. The heartbeat renewal and the watchdog's requeue share the
-limitation.
+From module 2.7.0 the claim, the heartbeat renewal and the watchdog's requeue call the
+ServiceNow application's compare-and-set endpoint, `POST
+/api/x_autps_active_dir/queue/{sys_id}/{claim|heartbeat|requeue}` (#201, D23). The Table
+API `PATCH` they replaced was found on 30 September 2026 to ignore its filter (F1). The
+integration user needs to be allowed to call the endpoint.
 
-- [ ] Server-side compare-and-set in place in the ServiceNow application, and `Request-RmaJobClaim` calling it **BLOCKER**
+- [ ] Server-side compare-and-set endpoint (`/api/x_autps_active_dir/queue`) in the ServiceNow application, callable by the integration user, and module 2.7.0 or later on every Hybrid Worker **BLOCKER**
 
 ## 6. Verification
 
@@ -77,7 +75,7 @@ limitation.
 - [ ] Every runbook is of type PowerShell and linked to the `Powershell_7-6` Runtime environment **BLOCKER**
 - [ ] `Test-RmaHealth` passes on the real worker for every domain, with the parameters of each directory that domain uses **BLOCKER**. Until [#23](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/23) is fixed the job itself fails at reporting to ServiceNow even when every check passes, so read the `Pass` lines from the job output. It does not check Exchange Online: confirm `Exchange.ManageAsApp` consent and the Exchange Recipient Administrator role by eye
 - [ ] One real job end to end for every runbook in the release. Today that is `Create-EntraAUUserMember`, `Create-EntraUser`, `Disable-EntraUser`, `Disable-RevokeSignInTokens`, `Enable-EntraUser`, `Remove-EntraAUGroupMember`, `Remove-EntraAUUserMember`, `Create-EntraAdministrativeUnit`, `Remove-EntraAdministrativeUnit`, `Create-EntraAUGroupMember`, `Create-EntraGroup`, `Update-EntraGroup`, `Remove-EntraGroup`, `Create-EntraGuestUser`, `Update-EntraUser`, `Update-EntraAdministrativeUnit`, `Create-EntraGroupMember`, `Remove-EntraGroupMember`, `Remove-EntraUser`, `Set-EntraUserAuthenticationPhoneMethod`, `Set-EntraUserPassword`, `Update-EntraUserHideMailbox`, `Create-ADDistributionGroup`, `Add-MailboxPermission`, `Set-ExchangeOnlineFolderPermission`, `Set-EntraUserExchangeOnlineFolderPermission`, `Unlock-ADUser`, `Create-ADUser`, `Update-ADUser`, `Update-ADUserName`, `Update-ADUserPath`, `Change-ADSamaccountname`, `Create-ADGroup`, `Update-ADGroup`, `Create-ADGroupMember`, `Create-ADOrganizationalUnit`, `Update-ADOrganizationalUnit`, `Enable-ADUser`, `Disable-ADUser`, `Remove-ADUser`, `Set-ADUserPassword`, `Remove-ADGroup`, `Remove-ADGroupMember`, `Move-ADGroupToOrganizationalUnit` and `Remove-ADOrganizationalUnit`, `Initial-Import-ADUsers`, `Import-ADUsers`, `Import-ADGroups`, `Import-ADGroupMembers`, `Import-ADManagers`, `Import-ADOrganizationalUnits`, `Initial-Import-ADGroups`, `Initial-Import-EntraUsers`, `Initial-Import-EntraGroups`, `Import-EntraUsers`, `Import-EntraGroups`, `Import-EntraGroupMembers`, `Import-EntraMFA`, `Import-EntraManagers`, `Import-EntraGuestSponsors`, `Import-EntraAdministrativeUnit`
-- [ ] **Duplicate-execution test:** queue one job, start the runbook twice concurrently. One must complete it; the other must skip it, logging `Job claim lost to another worker`. That line is written at Debug, which reaches the Verbose stream, so it is in the job only when **Log verbose records** is on for the runbook. The test is timing-dependent: both runs must reach the claim on the same row before either has finished it, so run it several times. **This is the defect the customer reported. Prove it is fixed.** It **cannot pass** on an instance that ignores the claim's `status=1` condition, which is what was found on the test instance; it waits for the compare-and-set in section 5 **BLOCKER**
+- [ ] **Duplicate-execution test:** queue one job, start the runbook twice concurrently. One must complete it; the other must skip it, logging `Job claim lost to another worker`. That line is written at Debug, which reaches the Verbose stream, so it is in the job only when **Log verbose records** is on for the runbook. The test is timing-dependent: both runs must reach the claim on the same row before either has finished it, so run it several times. **This is the defect the customer reported. Prove it is fixed.** It **cannot pass** with module 2.6.0 or earlier, whose claim relied on a filter the instance ignores (F1); it needs 2.7.0 and the compare-and-set endpoint in section 5 **BLOCKER**
 - [ ] **Stranding test:** claim a job, kill the worker process, confirm the watchdog requeues it within `StaleAfterMinutes` plus the watchdog's cadence
 - [ ] **Failure path:** queue a job that must fail; confirm ServiceNow shows Failed with the reason in `exception`
 - [ ] Job log records in the Automation Account — the Information, Warning, Error and, when kept, Verbose streams — are one JSON object each and carry a correlation id. The Output stream carries a plain-text summary, not JSON

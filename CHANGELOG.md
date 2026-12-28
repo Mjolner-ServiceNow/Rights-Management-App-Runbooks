@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Module 2.7.0: the job claim is atomic** (#201, D23). `Request-RmaJobClaim`,
+  `Update-RmaJobHeartbeat` and the watchdog call the ServiceNow application's
+  compare-and-set endpoint, `POST /api/x_autps_active_dir/queue/{sys_id}/{claim|heartbeat|requeue}`,
+  instead of a Table API PATCH whose filter the instance ignored (F1). Two executions can
+  no longer both claim one job, a renewal no longer touches a row this worker does not
+  hold, and the watchdog no longer requeues a job that renewed its claim or finished after
+  its scan. New public function `Request-RmaJobRequeue`, used by
+  `Invoke-RmaQueueWatchdog`. Every runbook now requires 2.7.0. Needs the endpoint in the
+  ServiceNow application and the integration user allowed to call it.
 - **`Import-EntraUsers` imports changed users, not only new ones** (#195). After the users
   created in the window it reads the Entra audit log for `UserManagement` events in the
   last `ChangedWithinHours` (24) hours and imports every user they name, 15 users per
@@ -283,12 +292,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Import-EntraUsers writes, and fails the job when ServiceNow does not record the user.
 
 ### Known issues
-- **The job claim is not atomic on the instance it was tested on.** On 2026-09-30 a
-  ServiceNow test instance ignored `sysparm_query` on a single-record Table API `PATCH`:
-  `Request-RmaJobClaim` won a Completed row and a row held by another worker. Two
-  executions that read the same Pending row can both run it, and the heartbeat's renewal
-  and the watchdog's requeue rely on the same filter. The fix is a server-side
-  compare-and-set in the ServiceNow application, behind the same function signature.
 - Every `Test-RmaHealth` job fails at its last step, because the ServiceNow health
   endpoint answers HTTP 500
   ([#23](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/23)).

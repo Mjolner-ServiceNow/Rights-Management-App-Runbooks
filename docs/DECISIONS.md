@@ -543,9 +543,41 @@ Consequences:
   change nothing ServiceNow stores (a licence change, for example). Writing such a user
   again is a harmless upsert.
 
+### D23. Claim, heartbeat and requeue go through ServiceNow's compare-and-set endpoint
+
+*2026-12-28, [#201](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/201),
+module 2.7.0.*
+
+F1 found that the Table API ignores the filter on a single-record PATCH, so the claim, the
+heartbeat's renewal and the watchdog's requeue changed rows they should have left alone.
+[#27](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/27)
+built the compare-and-set in the ServiceNow application: the Scripted REST resource
+`POST /api/x_autps_active_dir/queue/{sys_id}/{action}`, with `action` one of `claim`,
+`heartbeat` and `requeue`, records each transition in `x_autps_active_dir_job_transition`
+under a unique key, and answers `{ result: { won, status, worker_id, claimed_at } }`.
+
+Decided:
+
+- `Request-RmaJobClaim` POSTs `{ worker_id }` to `claim`. It won only if `won` is the
+  boolean `true` and `worker_id` is its own. A retry after a first attempt whose answer was
+  lost gets `won=false` on a row in Work in Progress under its own id; that counts as won.
+  A failed request is still "not claimed".
+- `Update-RmaJobHeartbeat` POSTs `{ worker_id }` to `heartbeat`. The claim is held only if
+  `won` is `true` for its own id. A failed request still throws, so the loop can tell a
+  failed beat from a lost claim.
+- The watchdog calls the new `Request-RmaJobRequeue`, which POSTs `{ worker_id,
+  stale_after_minutes, reason }` to `requeue`, and counts only the jobs it actually
+  requeued. A job that renewed its claim or finished after the scan is logged and left.
+- A lost race is a 200 with `won=false`, never an error. An answer without a boolean `won`
+  is never counted as won, so an endpoint that changes shape fails safe.
+
+The function signatures do not change, so no runbook body changes; every runbook pins
+2.7.0 because the module did. The watchdog's scan still reads the queue through the Table
+API: a read needs no compare-and-set.
+
 ### F1. The job claim is not atomic on the instance it was tested on
 
-*2026-09-30, ServiceNow test instance. Unresolved.*
+*2026-09-30, ServiceNow test instance. Resolved in module 2.7.0 by D23.*
 
 The Table API **ignores `sysparm_query` on a single-record `PATCH`**.
 `Request-RmaJobClaim` won a Completed row, and a row another worker held, and overwrote

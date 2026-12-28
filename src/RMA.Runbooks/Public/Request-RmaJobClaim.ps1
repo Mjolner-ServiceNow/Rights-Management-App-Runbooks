@@ -1,23 +1,24 @@
 function Request-RmaJobClaim {
     <#
     .SYNOPSIS
-        Attempts to atomically claim a queued job. Returns $true only if this worker won.
+        Atomically claims a queued job. Returns $true only if this worker won.
     .DESCRIPTION
         This is the fix for duplicate execution.
 
-        The previous pattern read a Pending job and then unconditionally PATCHed it to
-        Work in Progress. Two concurrent executions both read the same row and both ran
-        it. Nothing in the library used a conditional update, an ETag, or a worker id.
+        The claim is a compare-and-set on the ServiceNow side (#201): POST
+        /api/x_autps_active_dir/queue/{sys_id}/claim with this worker's id. The Scripted
+        REST resource moves the row from Pending to Work in Progress, writes worker_id and
+        claimed_at, and answers won=true, only if the row was still Pending; otherwise it
+        changes nothing and answers won=false. Two workers that race for one row cannot
+        both win.
 
-        Here the PATCH is filtered on status=1, so it only transitions a row that is still
-        Pending, and the caller then verifies that the worker id echoed back is its own.
-        A worker that loses the race gets $false and moves on.
+        Before #201 this was a Table API PATCH filtered on status=1, which the instance
+        ignores on a single-record PATCH (docs/DECISIONS.md F1), so it won rows that were
+        Completed or held by another worker.
 
-        Correctness depends on the filtered PATCH being a single server-side operation.
-        Confirm this against the target ServiceNow instance during the technical workshop.
-        If the instance does not honour it, replace the call with a Scripted REST endpoint
-        that performs the compare-and-set server side; the signature of this function does
-        not change.
+        A request that fails is retried once. If the first attempt reached ServiceNow but
+        its answer was lost, the retry answers won=false with this worker's own id on a
+        row in Work in Progress; that is counted as won, since the claim is this worker's.
     .PARAMETER WorkerId
         Unique per execution. Defaults to the machine plus the Automation job id, the
         sandbox id when the job id is unavailable, or the process otherwise, which
@@ -37,17 +38,11 @@ function Request-RmaJobClaim {
         [string] $WorkerId = (Get-RmaWorkerId)
     )
 
-    $uri = "$($Context.BaseUri)/api/now/table/x_autps_active_dir_command_queue/$SysId" +
-    '?sysparm_query=status%3D1'
-
-    $body = @{
-        status     = '2'
-        worker_id  = $WorkerId
-        claimed_at = Get-RmaGlideDateTime
-    } | ConvertTo-Json -Compress
+    $uri = "$($Context.BaseUri)/api/x_autps_active_dir/queue/$SysId/claim"
+    $body = @{ worker_id = $WorkerId } | ConvertTo-Json -Compress
 
     try {
-        $response = Invoke-RmaRestMethod -Uri $uri -Method PATCH -Headers $Context.Headers -Body $body -MaxAttempts 2
+        $response = Invoke-RmaRestMethod -Uri $uri -Method POST -Headers $Context.Headers -Body $body -MaxAttempts 2
     } catch {
         # A failed claim must never be swallowed. Treating it as "not claimed" is the safe
         # outcome: the job stays Pending and some worker retries it later. The previous
@@ -58,12 +53,11 @@ function Request-RmaJobClaim {
         return $false
     }
 
-    $result = Get-RmaProperty -InputObject $response -Name 'result'
-    $won    = $null -ne $result -and (Get-RmaProperty -InputObject $result -Name 'worker_id') -eq $WorkerId
+    $won = Test-RmaQueueTransition -Response $response -WorkerId $WorkerId -AcceptOwnClaim
 
     Write-RmaLog -Level $(if ($won) { 'Information' } else { 'Debug' }) `
         -Message $(if ($won) { 'Job claimed' } else { 'Job claim lost to another worker' }) `
-        -Data @{ sysId = $SysId; workerId = $WorkerId; won = [bool] $won }
+        -Data @{ sysId = $SysId; workerId = $WorkerId; won = $won }
 
-    [bool] $won
+    $won
 }

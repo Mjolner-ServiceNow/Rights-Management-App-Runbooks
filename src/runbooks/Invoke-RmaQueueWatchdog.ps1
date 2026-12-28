@@ -1,5 +1,5 @@
 #Requires -Version 7.2
-#Requires -Modules @{ ModuleName = 'RMA.Runbooks'; RequiredVersion = '2.6.0' }
+#Requires -Modules @{ ModuleName = 'RMA.Runbooks'; RequiredVersion = '2.7.0' }
 
 <#
 .SYNOPSIS
@@ -78,9 +78,14 @@ function Invoke-RmaRequeue {
         if (-not $PSCmdlet.ShouldProcess($job.sys_id, 'Requeue to Pending')) { continue }
 
         try {
-            Set-RmaJobState -Context $Context -SysId $job.sys_id -State 'Pending' -ExceptionMessage $reason
-            $requeued++
-            Write-RmaLog -Level Warning -Message 'Stranded job requeued' -Data @{ sysId = $job.sys_id; previousWorker = $worker }
+            # A compare-and-set (#201): a job that renewed its claim or finished since the
+            # scan is left alone, and only a requeue that happened is counted.
+            if (Request-RmaJobRequeue -Context $Context -SysId $job.sys_id -StaleAfterMinutes $StaleAfterMinutes -Reason $reason -Confirm:$false) {
+                $requeued++
+                Write-RmaLog -Level Warning -Message 'Stranded job requeued' -Data @{ sysId = $job.sys_id; previousWorker = $worker }
+            } else {
+                Write-RmaLog -Level Information -Message 'Job no longer stranded; not requeued' -Data @{ sysId = $job.sys_id; previousWorker = $worker }
+            }
         } catch {
             Write-RmaLog -Level Error -Message 'Could not requeue stranded job' -Data @{ sysId = $job.sys_id; error = $_.Exception.Message }
         }

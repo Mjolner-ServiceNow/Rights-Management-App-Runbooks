@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The Active Directory create and update runbooks**, migrated from 1.0: `Create-ADUser`,
+  `Update-ADUser`, `Update-ADUserName`, `Update-ADUserPath`, `Change-ADSamaccountname`,
+  `Create-ADGroup`, `Update-ADGroup`, `Create-ADGroupMember`,
+  `Create-ADOrganizationalUnit` and `Update-ADOrganizationalUnit`. Each checks its payload
+  before the directory is asked anything, looks names up through escaped LDAP filters
+  instead of string filters, and writes the object back through the 2.0
+  `insertMultiple` endpoints with the ServiceNow `sysid` (1.0 wrote to `/user`, `/group`,
+  `/groupmember` and `/ou` and took any answer as success). A write-back that fails fails
+  the job. Changes from 1.0 worth knowing:
+  - `Create-ADUser` creates the user with every attribute in one `New-ADUser` call, so a
+    refused attribute leaves no half-made account; checks the name against the target OU
+    (1.0 compared the full name with sAMAccountNames); sets the display name; and fails
+    when the manager does not exist instead of creating the user without one.
+  - `Update-ADUser` and `Update-ADGroup` change only the fields they list. 1.0 copied
+    every payload field it did not exclude onto the AD object.
+  - `Update-ADGroup` converts between Global and DomainLocal through Universal, which AD
+    requires, and no longer imports the group's members after an update.
+  - `Create-ADOrganizationalUnit` creates an OU without a parent at the root of the
+    domain; 1.0 built the root from the first two labels of the forest name.
+  - `Create-ADGroupMember`, `Update-ADUserName`, `Update-ADUserPath` and
+    `Change-ADSamaccountname` complete the job when the change is already made.
+  The AD user, group and OU `insertMultiple` endpoints are still to accept `sysid` on the
+  ServiceNow side. `Create-ADDistributionGroup` is not here: it is an Exchange Online
+  runbook and moves with the Exchange ones. Tests share the AD stand-ins in
+  `tests/Helpers/AdStubs.ps1`. No module change.
 - **`Create-EntraAdministrativeUnit`**, migrated from 1.0. It checks the payload first
   (a dynamic unit without a rule fails before Graph is called), fails on a unit of the
   same name as 1.0 did (with the name escaped in the filter), sends a membership rule and

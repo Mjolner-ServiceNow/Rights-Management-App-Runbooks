@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Initial-Import-ADGroups`**, migrated from 1.0. It reads every AD group first, then
+  writes them in batches of `ImportBatchSize` (200) to
+  `PUT /domain/{DomainId}/adgroup/insertMultiple`; for each group with a `sync_policy`
+  above 0 it writes every direct member to `/adgroupmember/insertMultiple`, followed by
+  `/adgroupmember/cleanup` for that group, and when every record was written it sends
+  `started_at` to `PATCH /domain/{DomainId}/adgroup/cleanup`. In 1.0 the member import
+  was commented out as not working, and it called 1.0's `/adgroup/cleanup`, which then
+  meant Entra ID, so AD groups were never cleaned up. The manager is sent as `managedby`,
+  which the endpoint resolves; 1.0 sent it in a reference field, where it was never set.
+  The four endpoints are still to be built on the ServiceNow side (D14). No module change.
+- **`Initial-Import-EntraGroups`**, migrated from 1.0. It imports every Entra ID group a
+  Graph page of `ImportBatchSize` (200) at a time through
+  `PUT /domain/{DomainId}/entraidgroup/insertMultiple`, and for each group with a
+  `sync_policy` above 0 every member through `/entraidgroupmember/insertMultiple`,
+  followed by `/entraidgroupmember/cleanup` for that group. When every record was written
+  it sends `started_at` to `PATCH /domain/{DomainId}/entraidgroup/cleanup`, which marks
+  the groups deleted in Entra ID as Obsolete. In 1.0 the member import was commented out
+  as not working. `source` ('Cloud' or 'Windows Server AD') is sent as 1.0 did, and
+  `Import-EntraGroups` now sends it too. `/entraidgroup/cleanup` is still to be built on
+  the ServiceNow side (D14). No module change.
+- **`Import-EntraGroupMembers`**, migrated from 1.0. For the group in the payload field
+  `group` it writes every direct member, a page of `ImportBatchSize` (200) at a time, to
+  `PUT /domain/{DomainId}/entraidgroupmember/insertMultiple`, then sends the group and
+  `started_at` to `PATCH /domain/{DomainId}/entraidgroupmember/cleanup`, which marks as
+  Obsolete the group's members that left it; only when every member was written. A group
+  not found completes the job if it is in deleted items, and is retried otherwise (D19).
+  1.0 swallowed every failed member, called `/adgroup/cleanup`, the cleanup of every Entra
+  ID group, after one group's members, and never marked a member who had left. 1.0's
+  `Get-EntraGroupMembers` was the same file and is replaced by this one. Both endpoints
+  are still to be built on the ServiceNow side (D14). No module change.
 - **`Import-EntraGroups`**, migrated from 1.0. It imports the Entra ID groups created in
   the last `CreatedWithinHours` (24) hours, asking Graph for only those with an advanced
   query instead of reading every group, and writes them a page of `ImportBatchSize` (200)

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-EntraGuestUser`, `Update-EntraUser`, `Update-EntraGroup` and
+  `Update-EntraAdministrativeUnit`**, migrated from 1.0. All four call Graph through
+  `Invoke-MgGraphRequest` only, check the payload first, retry an object Graph does not
+  know yet (D18), and write back through the 2.0 `insertMultiple` endpoints with the
+  ServiceNow `sysid`, failing the job when ServiceNow does not record it. Changes from 1.0
+  worth knowing:
+  - `Create-EntraGuestUser` checks the manager and sponsor before inviting, puts the
+    message where Graph reads it (`invitedUserMessageInfo`), takes the guest's id from the
+    invitation instead of searching for it ten times ten seconds apart, and fails instead
+    of warning when the company, manager or sponsor cannot be set. It writes back only
+    when the payload carries `usersysid`, and no longer calls the group cleanup endpoint.
+  - `Update-EntraUser` sends only the properties it lists (1.0 sent every payload field
+    to Graph), now sets the city and country that 1.0 dropped, makes the payload's sponsor
+    the only one, sets the mobile authentication method without a fixed method id, and
+    writes back to `/entraiduser` instead of 1.0's `/aduser`.
+  - `Update-EntraGroup` updates Entra ID before ServiceNow (1.0 did it the other way
+    round) and fails on a name another group has.
+  - `Update-EntraAdministrativeUnit` writes back the unit's id, which 1.0 never set, and
+    drops the rule when a unit becomes assigned.
+  No module change.
 - **The Active Directory create and update runbooks**, migrated from 1.0: `Create-ADUser`,
   `Update-ADUser`, `Update-ADUserName`, `Update-ADUserPath`, `Change-ADSamaccountname`,
   `Create-ADGroup`, `Update-ADGroup`, `Create-ADGroupMember`,

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-ADDistributionGroup`**, migrated from 1.0 under 1.0's name, though it creates
+  the group in Exchange Online. It checks the name and every member and owner address
+  first, fails on a recipient of the same name with that recipient's address, and takes
+  the members and owners as a list or as one string separated by commas or semicolons.
+  Nothing is written back, as in 1.0: Import-EntraGroups brings the group in. No module
+  change.
 - **`Create-EntraGuestUser`, `Update-EntraUser`, `Update-EntraGroup` and
   `Update-EntraAdministrativeUnit`**, migrated from 1.0. All four call Graph through
   `Invoke-MgGraphRequest` only, check the payload first, retry an object Graph does not

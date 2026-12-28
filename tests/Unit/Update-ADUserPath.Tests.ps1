@@ -71,6 +71,13 @@ Describe 'Update-ADUserPath' -Tag 'Unit' {
         $script:Calls[0].Body[0].sysid | Should -Be ('a' * 32)
     }
 
+    It 'reads the target from ou, as the ServiceNow application sends it' {
+        & $script:Body $script:Job ([pscustomobject]@{ action = 'Update-ADUserPath'; user = 'jdoe'; ou = $script:Target; ousysid = 'b' * 32 })
+
+        Should -Invoke Get-ADObject -Times 1 -Exactly -ParameterFilter { $Identity -eq $script:Target }
+        Should -Invoke Move-ADObject -Times 1 -Exactly
+    }
+
     It 'completes, without moving, when the user is already in the target' {
         $script:Target = 'OU=Staff,DC=contoso,DC=com'
 
@@ -98,7 +105,7 @@ Describe 'Update-ADUserPath' -Tag 'Unit' {
 
     It 'refuses a payload without <Field>' -ForEach @(
         @{ Payload = @{ path = 'OU=Finance,DC=contoso,DC=com' }; Field = 'user' }
-        @{ Payload = @{ user = 'jdoe' }; Field = 'path' }
+        @{ Payload = @{ user = 'jdoe' }; Field = 'ou' }
     ) {
         { & $script:Body $script:Job ([pscustomobject] $Payload) } | Should -Throw "Payload field '$Field'*"
     }

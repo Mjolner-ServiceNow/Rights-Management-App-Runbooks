@@ -70,6 +70,13 @@ Describe 'Update-ADUserName' -Tag 'Unit' {
         $script:Logged[-1].Message | Should -Be 'AD user renamed'
     }
 
+    It 'reads user and fullname, as the ServiceNow application sends them' {
+        & $script:Body $script:Job ([pscustomobject]@{ action = 'Update-ADUserName'; user = 'jdoe'; fullname = 'Jane Smith'; usersysid = 'a' * 32 })
+
+        Should -Invoke Get-ADUser -Times 1 -ParameterFilter { $Identity -eq 'jdoe' }
+        Should -Invoke Rename-ADObject -Times 1 -Exactly -ParameterFilter { $NewName -eq 'Jane Smith' }
+    }
+
     It 'completes, without renaming, when the user already has the name' {
         & $script:Body $script:Job ([pscustomobject]@{ objectguid = "$script:UserGuid"; displayname = 'Jane Doe' })
 
@@ -90,8 +97,8 @@ Describe 'Update-ADUserName' -Tag 'Unit' {
     }
 
     It 'refuses a payload it cannot rename from' -ForEach @(
-        @{ Payload = @{ displayname = 'x' }; Field = 'objectguid' }
-        @{ Payload = @{ objectguid = 'x' }; Field = 'displayname' }
+        @{ Payload = @{ displayname = 'x' }; Field = 'user' }
+        @{ Payload = @{ objectguid = 'x' }; Field = 'fullname' }
         @{ Payload = @{ objectguid = 'x'; displayname = 'x' * 65 }; Field = 'displayname' }
     ) {
         { & $script:Body $script:Job ([pscustomobject] $Payload) } | Should -Throw "Payload field '$Field'*"

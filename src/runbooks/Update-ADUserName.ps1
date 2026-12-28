@@ -26,8 +26,9 @@
     The Key Vault secret holding that account's password.
 .NOTES
     Payload (the field names of 1.0):
-      objectguid    required; the user, as any identity Get-ADUser accepts
-      displayname   required; the new name, at most 64 characters
+      objectguid    the user, as any identity Get-ADUser accepts (or user, as the
+                    ServiceNow application sends it)
+      displayname   the new name, at most 64 characters (or fullname)
       usersysid     the ServiceNow user record
 #>
 
@@ -181,10 +182,14 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'U
         }
     }
 
-    $identity = & $required 'objectguid'
-    $newName = & $required 'displayname'
+    # The ServiceNow application's Domain.updateUserName sends user and fullname; 1.0's
+    # runbook read objectguid and displayname. Either pair is read.
+    $identity = & $optional 'objectguid'
+    if (-not $identity) { $identity = & $required 'user' }
+    $newName = & $optional 'displayname'
+    if (-not $newName) { $newName = & $required 'fullname' }
     if ($newName.Length -gt 64) {
-        throw "Payload field 'displayname' is longer than the 64 characters AD allows. Correct the ServiceNow record."
+        throw "Payload field 'displayname' (or 'fullname') is longer than the 64 characters AD allows. Correct the ServiceNow record."
     }
 
     $user = & $findUser $identity 'objectguid'

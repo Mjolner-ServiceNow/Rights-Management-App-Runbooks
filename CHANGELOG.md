@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Create-EntraAUGroupMember`**, migrated from 1.0. It adds the group in the payload to
+  the administrative unit by the two object ids it looked up, completes the job if the
+  group is already a member, refuses a unit with dynamic membership, and retries a unit or
+  group Graph does not know yet (D18). Nothing is written back: ServiceNow's administrative
+  unit member table holds users only, and 1.0's write-back looked the group up as a user
+  and wrote nothing. 1.0 also connected with a credential name fixed in the code. No
+  module change.
 - **`Create-EntraGroupMember`**, migrated from 1.0. It adds the user in the payload to the
   group by the two object ids it looked up, completes the job if the user is already a
   member, refuses a group with dynamic membership, and retries a group or user Graph does

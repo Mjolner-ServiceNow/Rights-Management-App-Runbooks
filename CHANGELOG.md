@@ -267,6 +267,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Services enumeration is not held open for the length of the import
   ([#73](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/73)).
 
+### Changed
+- **`Import-EntraMFA` reads phone methods 20 users at a time** (#198), through Graph's
+  JSON batching, instead of one request per user (about 0.4 seconds a user, so 500,000
+  users took more than two days). A user Graph throttles inside a batch is read again on
+  its own, where the SDK waits out `Retry-After`; one still throttled asks the loop to run
+  the job again (D18). The single-user job (`Id` in the payload) is unchanged. No module
+  change.
+
 ### Fixed
 - **`Create-EntraUser` writes the new user to the Entra ID user table** (#40). It wrote
   to `/domain/{DomainId}/user`, the Active Directory user endpoint, so every Entra user

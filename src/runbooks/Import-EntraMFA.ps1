@@ -35,9 +35,11 @@
         'updating' and back to 'ready' for every single user.
 
     Without Id in the payload, the job imports every user in the tenant. Users are read
-    from Graph a page of ImportBatchSize at a time, their phone methods one user at a
-    time, and each page is written in one request before the next is read, so memory
-    stays flat at any size. The Graph connection is renewed between pages, and
+    from Graph a page of ImportBatchSize at a time, and their phone methods 20 users at a
+    time through Graph's JSON batching (POST /$batch), and each page is written in one
+    request before the next is read, so memory stays flat at any size. One call per user,
+    as before #198, took about 0.4 seconds a user: 918 users in six minutes, more than two
+    days for 500,000. Batched, it is one call per 20 users. The Graph connection is renewed between pages, and
     Invoke-RmaQueueLoop's heartbeat holds the claim for as long as the import runs.
     A user who is gone by the time their phone methods are read, or too new for the
     authentication methods endpoint to know, is skipped with a warning; the next import
@@ -49,7 +51,9 @@
 
     Graph throttles the authentication methods endpoint per tenant. The SDK waits out a
     429 itself, honouring Retry-After; one that outlasts its retries asks the loop to run
-    the job again shortly (docs/DECISIONS.md D18). An import that is run again starts from
+    the job again shortly (docs/DECISIONS.md D18). In a batch, Graph answers 429 per user
+    and the SDK does not retry those, so a user throttled in a batch is read again on its
+    own, which the SDK does retry; the body itself never sleeps. An import that is run again starts from
     the first page, which is safe, since each write is an upsert.
 
     The phone number is personal data. It goes to ServiceNow and nowhere else: not into a
@@ -127,6 +131,51 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
         $mobile = Get-MgUserAuthenticationPhoneMethod -UserId $UserId -ErrorAction Stop |
         Where-Object PhoneType -EQ 'mobile' | Select-Object -First 1
         if ($mobile) { "$($mobile.PhoneNumber)" } else { '' }
+    }
+
+    # The numbers of up to 20 users in one Graph request (#198). Returns, per user id, the
+    # number, an empty string for none, or $null for a user the authentication methods do
+    # not know. A user Graph throttled, or answered with a transient error, is read again on
+    # its own, which the SDK retries with Retry-After; Graph does not retry inside a batch.
+    $readMobiles = {
+        param([object[]] $Users)
+        $requests = for ($i = 0; $i -lt $Users.Count; $i++) {
+            @{ id = "$i"; method = 'GET'; url = "/users/$($Users[$i].id)/authentication/phoneMethods" }
+        }
+        $answer = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/$batch' -OutputType Hashtable -ErrorAction Stop `
+            -ContentType 'application/json' -Body (ConvertTo-Json -InputObject @{ requests = @($requests) } -Depth 4 -Compress)
+        $numbers = @{}
+        foreach ($response in @($answer['responses'])) {
+            if ($null -eq $response) { continue }
+            $index = [int] "$($response['id'])"
+            $user = $Users[$index]
+            $status = [int] "$($response['status'])"
+            if ($status -eq 200) {
+                $mobile = @($response['body']['value']) | Where-Object { $_ -and $_['phoneType'] -eq 'mobile' } | Select-Object -First 1
+                $numbers[$user.id] = if ($mobile) { "$($mobile['phoneNumber'])" } else { '' }
+            } elseif ($status -eq 404) {
+                $numbers[$user.id] = $null
+            } elseif ($status -eq 429 -or $status -ge 500) {
+                try {
+                    $numbers[$user.id] = & $readMobile $user.id
+                } catch {
+                    if ($_.FullyQualifiedErrorId -notlike 'resourceNotFound,*') { throw }
+                    $numbers[$user.id] = $null
+                }
+            } else {
+                $body = $response['body']
+                $graphError = if ($body -is [Collections.IDictionary]) { $body['error'] }
+                $code = if ($graphError -is [Collections.IDictionary]) { $graphError['code'] }
+                $message = if ($graphError -is [Collections.IDictionary]) { $graphError['message'] }
+                throw "Graph refused to read the phone methods of Entra user $($user.id) (HTTP $status, $code): $message"
+            }
+        }
+        foreach ($user in $Users) {
+            if (-not $numbers.ContainsKey($user.id)) {
+                throw "Graph's batch answer left out Entra user $($user.id). Nothing of this page was written; the import can be queued again."
+            }
+        }
+        $numbers
     }
 
     $counts = [ordered]@{ users = 0; inserted = 0; updated = 0; skipped = 0; failed = 0; batches = 0 }
@@ -220,22 +269,29 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'I
             $next = $page.PSObject.Properties['@odata.nextLink']?.Value
 
             $batch.Clear()
-            foreach ($user in @($page.PSObject.Properties['value']?.Value)) {
-                $counts.users++
+            $users = @($page.PSObject.Properties['value']?.Value | Where-Object { $null -ne $_ })
+            for ($i = 0; $i -lt $users.Count; $i += 20) {
+                $group = @($users[$i..([math]::Min($i + 20, $users.Count) - 1)])
                 try {
-                    $number = & $readMobile $user.id
+                    $numbers = & $readMobiles $group
                 } catch {
                     if (& $throttled $_) { Request-RmaJobRetry -Reason $throttledReason }
-                    if ($_.FullyQualifiedErrorId -notlike 'resourceNotFound,*') { throw }
-                    # Deleted since the page was read, or created too recently for the
-                    # authentication methods endpoint. Its record is left as it is.
-                    $counts.skipped++
-                    Write-RmaLog -Level Warning -Message 'Entra user not known to Graph''s authentication methods; skipped' -Data @{
-                        id = $user.id; userPrincipalName = $user.userPrincipalName
-                    }
-                    continue
+                    throw
                 }
-                $batch.Add((& $record $user.id $number))
+                foreach ($user in $group) {
+                    $counts.users++
+                    $number = $numbers[$user.id]
+                    if ($null -eq $number) {
+                        # Deleted since the page was read, or created too recently for the
+                        # authentication methods endpoint. Its record is left as it is.
+                        $counts.skipped++
+                        Write-RmaLog -Level Warning -Message 'Entra user not known to Graph''s authentication methods; skipped' -Data @{
+                            id = $user.id; userPrincipalName = $user.userPrincipalName
+                        }
+                        continue
+                    }
+                    $batch.Add((& $record $user.id $number))
+                }
             }
             if ($batch.Count -eq 0) { continue }
 

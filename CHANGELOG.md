@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`Test-RmaHealth` checks Exchange Online** (#31). For a domain that uses Entra ID it
+  connects to Exchange Online as the Exchange runbooks do, with the organization read
+  from Graph (D20), and reads one mailbox. That proves the admin consent for
+  `Exchange.ManageAsApp` and an Exchange role on the app registration, which the Graph
+  check never did, so an installation could pass the health check and fail its first
+  Exchange job. A missing role or consent is reported with what to do about it.
 - **`Add-MailboxPermission`, `Set-ExchangeOnlineFolderPermission` and
   `Set-EntraUserExchangeOnlineFolderPermission`**, migrated from 1.0. All three are
   idempotent, retry a mailbox Exchange Online does not know yet (D18), and check the
@@ -254,6 +260,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory is read in full before anything is written, so the Active Directory Web
   Services enumeration is not held open for the length of the import
   ([#73](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/73)).
+
+### Fixed
+- **`Create-EntraUser` writes the new user to the Entra ID user table** (#40). It wrote
+  to `/domain/{DomainId}/user`, the Active Directory user endpoint, so every Entra user
+  created through 2.0 landed in ServiceNow's AD user table. It now writes through
+  `/entraiduser/insertMultiple`, with the ServiceNow record's sys_id and the fields
+  Import-EntraUsers writes, and fails the job when ServiceNow does not record the user.
+
+### Known issues
+- **The job claim is not atomic on the instance it was tested on.** On 2026-09-30 a
+  ServiceNow test instance ignored `sysparm_query` on a single-record Table API `PATCH`:
+  `Request-RmaJobClaim` won a Completed row and a row held by another worker. Two
+  executions that read the same Pending row can both run it, and the heartbeat's renewal
+  and the watchdog's requeue rely on the same filter. The fix is a server-side
+  compare-and-set in the ServiceNow application, behind the same function signature.
+- Every `Test-RmaHealth` job fails at its last step, because the ServiceNow health
+  endpoint answers HTTP 500
+  ([#23](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/23)).
+
+
+## [2.6.0] - 2026-10-15
+
+### Added
 - **`Update-EntraUserHideMailbox`**, migrated from 1.0, with the same payload field, `user`,
   as an Entra object id or a user principal name. It is the first runbook that connects to
   Exchange Online. It hides the mailbox with `Set-Mailbox -HiddenFromAddressListsEnabled`.
@@ -266,6 +295,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Domain.Read.All`, `Exchange.ManageAsApp` and the Exchange Recipient Administrator role.
   Not yet run end to end (#180). Module 2.6.0
   ([#102](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/102)).
+
+### Changed
+- **A pull request merges into `main` only once CI is green.** The `main` ruleset now
+  requires *Static analysis*, *Module contract* and *Unit tests*, as reported by GitHub
+  Actions. Repository admins can bypass them on a pull request for an emergency, and the
+  bypass is logged. Before, passing CI was a convention
+  ([#32](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/32)).
+
+## [2.5.0] - 2026-10-15
+
+2.2.1 to 2.4.0 were drafted and deleted without being published; what they held shipped here.
+
+### Added
 - **`Request-RmaJobRetry`, for a job that is not ready yet.** A runbook body calls it for
   a condition that clears on its own, and `Invoke-RmaQueueLoop` runs the body again after
   each of its new `-RetryDelaySeconds`, 15, 30 and 60 by default, holding the claim. If the
@@ -461,62 +503,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the job without change. Its tests take the body from the runbook's AST, so they run
   where the `ActiveDirectory` module does not
   ([#93](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/93)).
-- **Graph and Exchange Online sessions are renewed during a run.** `Connect-MgGraph` and
-  `Connect-ExchangeOnline` keep the federated token they are given and cannot renew it,
-  so a run that outlived the token (`MaxMinutes` allows 170, an import runs for hours)
-  failed part-way through. `Connect-RmaGraph` and `Connect-RmaExchange` now register the
-  connection with the token's expiry, read from its `exp` claim, and the new public
-  `Update-RmaConnection` reconnects, with a newly minted token, any session within
-  `MinimumValidityMinutes` (15) of expiry; an Exchange session is closed before the new
-  one opens. `Invoke-RmaQueueLoop` calls it before every job, so runbooks need no change.
-  A single job that runs for longer than a token lives calls it between pages. Both
-  connect functions take `-Force` to bypass the token cache
-  ([#30](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/30)).
-  Module 2.2.0.
-- **All work is tracked as a GitHub issue with one owner, on the RMA 2.0 project board.**
-  `docs/CONTRIBUTING.md` (*Tracking work*) describes the process: the board's columns,
-  what each priority means, branch names and `Closes #<n>`. `CLAUDE.md` binds every Claude
-  Code session to it, and the new `track-work` skill in `.claude/skills/` gives the exact
-  `gh` commands. A pull request template asks for the issue it closes.
-- **Long jobs renew their claim, so the watchdog no longer requeues them while they run.**
-  The watchdog requeues any job whose `claimed_at` is older than `StaleAfterMinutes` (30
-  by default). A full directory import at the 500,000-user scale runs for hours, and
-  would have been requeued and started a second time by another worker. `Invoke-RmaQueueLoop`
-  now runs a background thread that renews the current job's claim every
-  `HeartbeatMinutes` (new parameter, 5 by default) through the new public function
-  `Update-RmaJobHeartbeat`. A thread, because one blocking call such as `Get-ADUser -Filter *`
-  can outlast the threshold by itself. The renewal is filtered on `status=2` and this
-  worker's id and checked against the record returned, which is meant to stop it extending
-  a job that has finished or passed to another worker; on an instance that ignores the
-  filter it does not (see *Known issues*). A job that ends within one interval is never
-  renewed, and a run that finds the queue empty never starts the thread. When a job ends,
-  a lost claim is logged as Error, failed renewals as Warning, and a thread that could not
-  start as Error when the job starts. Like the claim, this needs the `worker_id` and
-  `claimed_at` columns in ServiceNow.
-- **`Test-RmaHealth` sends its result to the ServiceNow application**, which displays it
-  on the domain. The result is JSON, sent with `PATCH` to
-  `/api/x_autps_active_dir/domain/{DomainId}/health` whether the checks passed or failed.
-  `checked_at` is UTC `yyyy-MM-dd HH:mm:ss`, the lesson from `claimed_at`; each check's
-  detail is capped at 4000 characters; the body names `charset=utf-8`, because PowerShell
-  before 7.4 sends a string body as ISO-8859-1. A result that could not be sent fails the
-  job even when every check passed, so the Automation job's status says whether the
-  ServiceNow view is current. `PATCH` was found by trial on a test instance: `POST`, `PUT`
-  and `GET` answer 405. The shape is in `docs/ARCHITECTURE.md`, *The health result*.
-- `HANDOVER.md` and `docs/DECISIONS.md`: the state of the work, what is blocked on whom,
-  and the decisions behind the design that were not written down anywhere in the
-  repository.
-- The `test-on-hybrid-worker` skill in `.claude/skills/` tells an AI agent how to use
-  `scripts/Invoke-RmaWorkerRun.ps1`: the prerequisites in the order they fail, what it
-  must not do, how to read a run and the traps found so far. `CLAUDE.md` points to it.
-  `docs/CONTRIBUTING.md` now spells out what Bastion needs: Standard or Premium, native
-  client support, Reader on the VM, NIC and Bastion, and port 22 from
-  `AzureBastionSubnet`.
-- `scripts/Invoke-RmaWorkerRun.ps1` runs a runbook, or a script block, from the working
-  tree on a test Hybrid Worker. The connection is PowerShell SSH remoting through an Azure
-  Bastion tunnel. The module under test is loaded beside the installed one, not over it.
-  `docs/CONTRIBUTING.md` describes the one-time setup and what such a run does not prove.
-  Its connection details and runbook parameters live in a gitignored
-  `rma-worker.local.json`, and `rma-worker.example.json` shows the shape.
 
 ### Fixed
 - **Entra ID runbooks no longer take an object Graph has not replicated yet for one that
@@ -602,6 +588,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Directory accepts instead. Protected objects stay undeletable. An installation that ran
   the script before should run it again with the same arguments; it only adds
   ([#131](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/131)).
+
+### Changed
+- **`HANDOVER.md` says where the material kept outside this repository is:** the private
+  `Rights-Management-App-Internal` repository in the same GitHub organization, which
+  points on to the 1.0 runbooks in Azure DevOps
+  ([#115](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/115)).
+- **The provisioning docs are checked against a real run.** Both steps were run through
+  Run Command on a fresh Windows Server 2025 VM, as `docs/INSTALLATION.md` shows them, and
+  work. Its note that the routes were untested is gone, and it names the two warnings that
+  are expected. `docs/AZURE-RESOURCES.md` now lists the hosts the run resolved: GitHub
+  downloads come from `release-assets.githubusercontent.com`, no longer
+  `objects.githubusercontent.com`; the gallery serves packages from
+  `cdn.powershellgallery.com`; and PowerShell 7.6.5 ships with the NuGet provider, so its
+  bootstrap host is not needed
+  ([#33](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/33)).
+- **`Invoke-RmaRestMethod` no longer waits out a long `Retry-After`.** A throttle that asks
+  for more than the new `-MaxRetryAfterSeconds`, 120 by default, fails the request at once
+  with the status and the delay asked for. The wait had no upper bound, so a `Retry-After:
+  3600` held the job, and the run, for an hour, past the run's `MaxMinutes`. A shorter
+  `Retry-After` is waited out as before. Module 2.3.0
+  ([#117](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/117)).
+
+## [2.2.0] - 2026-10-12
+
+### Added
+- **Graph and Exchange Online sessions are renewed during a run.** `Connect-MgGraph` and
+  `Connect-ExchangeOnline` keep the federated token they are given and cannot renew it,
+  so a run that outlived the token (`MaxMinutes` allows 170, an import runs for hours)
+  failed part-way through. `Connect-RmaGraph` and `Connect-RmaExchange` now register the
+  connection with the token's expiry, read from its `exp` claim, and the new public
+  `Update-RmaConnection` reconnects, with a newly minted token, any session within
+  `MinimumValidityMinutes` (15) of expiry; an Exchange session is closed before the new
+  one opens. `Invoke-RmaQueueLoop` calls it before every job, so runbooks need no change.
+  A single job that runs for longer than a token lives calls it between pages. Both
+  connect functions take `-Force` to bypass the token cache
+  ([#30](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/30)).
+  Module 2.2.0.
+
+## [2.1.2] - 2026-10-12
+
+### Fixed
 - **Log redaction matches secret-like names by pattern, and scans text.** It used an
   exact list of property names, so `access_token`, `client_secret` and `adPassword` were
   logged in clear, and `Write-RmaLog`'s `-Message` was never redacted. A name is now
@@ -620,6 +647,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redaction knows only property names. `$MaxJobs` and `$jobId` are excepted from the
   `Job` match
   ([#28](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/28)).
+
+## [2.1.1] - 2026-10-12
+
+2.1.0 was drafted and deleted without being published; what it held shipped here.
+
+### Added
+- **All work is tracked as a GitHub issue with one owner, on the RMA 2.0 project board.**
+  `docs/CONTRIBUTING.md` (*Tracking work*) describes the process: the board's columns,
+  what each priority means, branch names and `Closes #<n>`. `CLAUDE.md` binds every Claude
+  Code session to it, and the new `track-work` skill in `.claude/skills/` gives the exact
+  `gh` commands. A pull request template asks for the issue it closes.
+- **Long jobs renew their claim, so the watchdog no longer requeues them while they run.**
+  The watchdog requeues any job whose `claimed_at` is older than `StaleAfterMinutes` (30
+  by default). A full directory import at the 500,000-user scale runs for hours, and
+  would have been requeued and started a second time by another worker. `Invoke-RmaQueueLoop`
+  now runs a background thread that renews the current job's claim every
+  `HeartbeatMinutes` (new parameter, 5 by default) through the new public function
+  `Update-RmaJobHeartbeat`. A thread, because one blocking call such as `Get-ADUser -Filter *`
+  can outlast the threshold by itself. The renewal is filtered on `status=2` and this
+  worker's id and checked against the record returned, which is meant to stop it extending
+  a job that has finished or passed to another worker; on an instance that ignores the
+  filter it does not (see *Known issues*). A job that ends within one interval is never
+  renewed, and a run that finds the queue empty never starts the thread. When a job ends,
+  a lost claim is logged as Error, failed renewals as Warning, and a thread that could not
+  start as Error when the job starts. Like the claim, this needs the `worker_id` and
+  `claimed_at` columns in ServiceNow.
+- **`Test-RmaHealth` sends its result to the ServiceNow application**, which displays it
+  on the domain. The result is JSON, sent with `PATCH` to
+  `/api/x_autps_active_dir/domain/{DomainId}/health` whether the checks passed or failed.
+  `checked_at` is UTC `yyyy-MM-dd HH:mm:ss`, the lesson from `claimed_at`; each check's
+  detail is capped at 4000 characters; the body names `charset=utf-8`, because PowerShell
+  before 7.4 sends a string body as ISO-8859-1. A result that could not be sent fails the
+  job even when every check passed, so the Automation job's status says whether the
+  ServiceNow view is current. `PATCH` was found by trial on a test instance: `POST`, `PUT`
+  and `GET` answer 405. The shape is in `docs/ARCHITECTURE.md`, *The health result*.
+- `HANDOVER.md` and `docs/DECISIONS.md`: the state of the work, what is blocked on whom,
+  and the decisions behind the design that were not written down anywhere in the
+  repository.
+- The `test-on-hybrid-worker` skill in `.claude/skills/` tells an AI agent how to use
+  `scripts/Invoke-RmaWorkerRun.ps1`: the prerequisites in the order they fail, what it
+  must not do, how to read a run and the traps found so far. `CLAUDE.md` points to it.
+  `docs/CONTRIBUTING.md` now spells out what Bastion needs: Standard or Premium, native
+  client support, Reader on the VM, NIC and Bastion, and port 22 from
+  `AzureBastionSubnet`.
+- `scripts/Invoke-RmaWorkerRun.ps1` runs a runbook, or a script block, from the working
+  tree on a test Hybrid Worker. The connection is PowerShell SSH remoting through an Azure
+  Bastion tunnel. The module under test is loaded beside the installed one, not over it.
+  `docs/CONTRIBUTING.md` describes the one-time setup and what such a run does not prove.
+  Its connection details and runbook parameters live in a gitignored
+  `rma-worker.local.json`, and `rma-worker.example.json` shows the shape.
+
+
+### Fixed
 - **`Invoke-RmaRestMethod` retries again, which it had never done.** Its retry branch read
   the response's headers into `$headers`, the same variable as its `-Headers` parameter,
   because PowerShell names are case-insensitive. An HTTP 408, 429 or 5xx therefore failed
@@ -656,31 +736,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   job id where it exists, then `AUTOMATION_ASSET_SANDBOX_ID`, which is unique per job, then
   the process id and start time. It never falls back to a shared constant.
 
+
 ### Changed
-- **A pull request merges into `main` only once CI is green.** The `main` ruleset now
-  requires *Static analysis*, *Module contract* and *Unit tests*, as reported by GitHub
-  Actions. Repository admins can bypass them on a pull request for an emergency, and the
-  bypass is logged. Before, passing CI was a convention
-  ([#32](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/32)).
-- **`HANDOVER.md` says where the material kept outside this repository is:** the private
-  `Rights-Management-App-Internal` repository in the same GitHub organization, which
-  points on to the 1.0 runbooks in Azure DevOps
-  ([#115](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/115)).
-- **The provisioning docs are checked against a real run.** Both steps were run through
-  Run Command on a fresh Windows Server 2025 VM, as `docs/INSTALLATION.md` shows them, and
-  work. Its note that the routes were untested is gone, and it names the two warnings that
-  are expected. `docs/AZURE-RESOURCES.md` now lists the hosts the run resolved: GitHub
-  downloads come from `release-assets.githubusercontent.com`, no longer
-  `objects.githubusercontent.com`; the gallery serves packages from
-  `cdn.powershellgallery.com`; and PowerShell 7.6.5 ships with the NuGet provider, so its
-  bootstrap host is not needed
-  ([#33](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/33)).
-- **`Invoke-RmaRestMethod` no longer waits out a long `Retry-After`.** A throttle that asks
-  for more than the new `-MaxRetryAfterSeconds`, 120 by default, fails the request at once
-  with the status and the delay asked for. The wait had no upper bound, so a `Retry-After:
-  3600` held the job, and the run, for an hour, past the run's `MaxMinutes`. A shorter
-  `Retry-After` is waited out as before. Module 2.3.0
-  ([#117](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/117)).
 - The runbooks require `RMA.Runbooks` 2.1.0. Install it on every Hybrid Worker before
   republishing them.
 - `StaleAfterMinutes` is now measured against the heartbeat interval, not against the
@@ -696,16 +753,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `[2.0.1]` now has its own section. Its fixes were left under *Unreleased* when it was
   tagged, so they read as new in 2.1.0.
 
-### Known issues
-- **The job claim is not atomic on the instance it was tested on.** On 2026-09-30 a
-  ServiceNow test instance ignored `sysparm_query` on a single-record Table API `PATCH`:
-  `Request-RmaJobClaim` won a Completed row and a row held by another worker. Two
-  executions that read the same Pending row can both run it, and the heartbeat's renewal
-  and the watchdog's requeue rely on the same filter. The fix is a server-side
-  compare-and-set in the ServiceNow application, behind the same function signature.
-- Every `Test-RmaHealth` job fails at its last step, because the ServiceNow health
-  endpoint answers HTTP 500
-  ([#23](https://github.com/Mjolner-ServiceNow/Rights-Management-App-Runbooks/issues/23)).
 
 ## [2.0.1] - 2026-09-24
 

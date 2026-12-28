@@ -32,6 +32,7 @@
       mobilephone, employeeid, physicaldelofficename, businessphone
                     optional; an empty or absent field is not sent to Graph
       usersysid     the ServiceNow user record, passed back as it came in the write-back
+                    through /entraiduser/insertMultiple
 #>
 
 [CmdletBinding()]
@@ -178,16 +179,41 @@ $summary = Invoke-RmaQueueLoop -Context $context -DomainId $DomainId -Command 'C
         upn = $upn; id = $created.Id; displayName = $display; queueSysId = $job.sys_id
     }
 
-    $writeBack = @{
-        sysid             = $userSysId
-        userprincipalname = $created.UserPrincipalName
-        displayname       = $created.DisplayName
-        objectguid        = $created.Id
-        enabled           = $created.AccountEnabled
-    } | ConvertTo-Json
+    # Written back through /entraiduser/insertMultiple, the Entra ID user endpoint, with
+    # the fields Import-EntraUsers writes. The ServiceNow record is found by its sys_id.
+    # Until #40 this went to /user, which is the Active Directory user endpoint.
+    $record = [ordered]@{
+        domain            = $DomainId
+        enabled           = $true
+        mailnickname      = $userName
+        name              = $display
+        objectguid        = "$($created.Id)"
+        userprincipalname = $upn
+        username          = $userName
+        usertype          = 'Member'
+    }
+    $recordFields = [ordered]@{
+        givenname = 'GivenName'; surname = 'Surname'; city = 'City'; company = 'CompanyName'
+        department = 'Department'; title = 'JobTitle'; postalcode = 'PostalCode'; streetaddress = 'StreetAddress'
+        mobile = 'MobilePhone'; employeeid = 'EmployeeId'; officelocation = 'OfficeLocation'
+    }
+    foreach ($key in $recordFields.Keys) {
+        if ($newUser.ContainsKey($recordFields[$key])) { $record[$key] = $newUser[$recordFields[$key]] }
+    }
+    if ($businessPhone) { $record['office_phone'] = $businessPhone }
+    if ($userSysId) { $record['sysid'] = "$userSysId" }
 
-    Invoke-RmaRestMethod -Method PUT -Headers $context.Headers -Body $writeBack `
-        -Uri "$($context.BaseUri)/api/x_autps_active_dir/domain/$DomainId/user" | Out-Null
+    $answer = Invoke-RmaRestMethod -Method PUT -Headers $context.Headers `
+        -Body ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject @($record) -Depth 3 -Compress))) `
+        -Uri "$($context.BaseUri)/api/x_autps_active_dir/domain/$DomainId/entraiduser/insertMultiple"
+    $result = if ($null -ne $answer) { $answer.PSObject.Properties['result']?.Value }
+    $entries = @(if ($null -ne $result) { $result.PSObject.Properties['results']?.Value })
+    $entry = if ($entries.Count -gt 0) { $entries[0] }
+    $status = if ($null -ne $entry) { $entry.PSObject.Properties['status']?.Value }
+    if ($status -notin 'inserted', 'updated') {
+        $reason = if ($null -ne $entry) { $entry.PSObject.Properties['message']?.Value ?? $entry.PSObject.Properties['error']?.Value }
+        throw "Entra ID user '$upn' was created ($($created.Id)), but ServiceNow did not record it ($status$(if ($reason) { ": $reason" })). Do not run the job again: it would find the user and stop without writing back."
+    }
 }
 
 Write-Output ($summary | Format-List | Out-String)
